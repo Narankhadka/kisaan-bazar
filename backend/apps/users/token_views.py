@@ -7,14 +7,16 @@ Refresh → reads refresh from cookie, returns new access in body
 Logout → blacklists the refresh token and clears the cookie
 """
 from django.conf import settings
-from django.middleware.csrf import get_token as get_csrf_token
+from rest_framework.exceptions import AuthenticationFailed
 from rest_framework import status
-from rest_framework.permissions import AllowAny, IsAuthenticated
+from rest_framework.permissions import AllowAny
 from rest_framework.response import Response
 from rest_framework.views import APIView
-from rest_framework_simplejwt.exceptions import InvalidToken, TokenError
+from rest_framework_simplejwt.exceptions import TokenError
 from rest_framework_simplejwt.tokens import RefreshToken
-from rest_framework_simplejwt.views import TokenObtainPairView, TokenRefreshView
+from rest_framework_simplejwt.views import TokenRefreshView
+
+from .authentication import EligibleJWTAuthentication
 
 COOKIE_NAME = "kisanbazar_refresh"
 COOKIE_MAX_AGE = 7 * 24 * 60 * 60  # 7 days in seconds
@@ -38,28 +40,6 @@ def _clear_refresh_cookie(response) -> None:
     response.delete_cookie(COOKIE_NAME, path="/api/auth/")
 
 
-class CookieTokenObtainPairView(TokenObtainPairView):
-    """
-    POST /api/auth/login/
-    Returns {"access": "..."} in body.
-    Refresh token is set as httpOnly cookie (not in the body).
-    """
-
-    def post(self, request, *args, **kwargs):
-        serializer = self.get_serializer(data=request.data)
-        try:
-            serializer.is_valid(raise_exception=True)
-        except TokenError as e:
-            raise InvalidToken(e.args[0])
-
-        refresh = serializer.validated_data["refresh"]
-        access = serializer.validated_data["access"]
-
-        response = Response({"access": access}, status=status.HTTP_200_OK)
-        _set_refresh_cookie(response, refresh)
-        return response
-
-
 class CookieTokenRefreshView(TokenRefreshView):
     """
     POST /api/auth/refresh/
@@ -77,10 +57,13 @@ class CookieTokenRefreshView(TokenRefreshView):
 
         serializer = self.get_serializer(data={"refresh": refresh_token})
         try:
+            token = RefreshToken(refresh_token)
+            EligibleJWTAuthentication().get_user(token)
             serializer.is_valid(raise_exception=True)
-        except TokenError as e:
-            _clear_refresh_cookie(Response())
-            raise InvalidToken(e.args[0])
+        except (TokenError, AuthenticationFailed):
+            response = Response({"detail": "Invalid refresh token."}, status=status.HTTP_401_UNAUTHORIZED)
+            _clear_refresh_cookie(response)
+            return response
 
         new_access = serializer.validated_data["access"]
         new_refresh = serializer.validated_data.get("refresh", refresh_token)
@@ -97,6 +80,7 @@ class LogoutView(APIView):
     Works for both authenticated and unauthenticated requests
     (so the cookie is always cleared).
     """
+    authentication_classes = ()
     permission_classes = (AllowAny,)
 
     def post(self, request, *args, **kwargs):
@@ -107,7 +91,7 @@ class LogoutView(APIView):
             try:
                 token = RefreshToken(refresh_token)
                 token.blacklist()
-            except Exception:
+            except TokenError:
                 pass  # Already blacklisted or invalid — still clear the cookie
 
         _clear_refresh_cookie(response)

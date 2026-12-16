@@ -48,8 +48,7 @@ def check_price_alerts() -> int:
 
         triggered += 1
         logger.info(
-            "Alert triggered — user=%s crop=%s avg=रू%s threshold=रू%s cond=%s",
-            alert.user.username,
+            "Alert triggered — crop=%s avg=रू%s threshold=रू%s cond=%s",
             alert.crop.name_nepali,
             price.avg_price,
             alert.threshold_price,
@@ -80,6 +79,6 @@ def _send_email(alert, message: str) -> None:
             recipient_list=[alert.user.email],
             fail_silently=True,
         )
-        logger.info("Email alert sent to %s", alert.user.email)
-    except Exception as exc:
-        logger.warning("Email alert failed for %s: %s", alert.user.email, exc)
+        logger.info("Email alert submitted")
+    except Exception:
+        logger.warning("Email alert failed")

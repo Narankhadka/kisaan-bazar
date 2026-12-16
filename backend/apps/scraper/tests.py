@@ -25,7 +25,7 @@ def _auth(client, user):
 
 def _make_user(role, username):
     return User.objects.create_user(
-        username=username, password="pass1234", role=role
+        username=username, password="pass1234", role=role, is_staff=(role == "ADMIN")
     )
 
 
@@ -45,6 +45,12 @@ class AdminAPIBase(APITestCase):
         self.buyer  = _make_user("BUYER",  "buyer_user")
         self.crop   = _make_crop()
 
+    def authenticate_verified_farmer(self):
+        # Reach the admin permission check with an otherwise eligible JWT.
+        self.farmer.is_id_verified = True
+        self.farmer.save(update_fields=["is_id_verified"])
+        _auth(self.client, self.farmer)
+
 
 # ── Stats ─────────────────────────────────────────────────────────────────────
 
@@ -61,7 +67,7 @@ class AdminStatsTests(AdminAPIBase):
             self.assertIn(key, r.data)
 
     def test_farmer_cannot_get_stats(self):
-        _auth(self.client, self.farmer)
+        self.authenticate_verified_farmer()
         self.assertEqual(self.client.get(self.URL).status_code, status.HTTP_403_FORBIDDEN)
 
     def test_buyer_cannot_get_stats(self):
@@ -99,7 +105,7 @@ class AdminUserListTests(AdminAPIBase):
         self.assertEqual(r.data["results"][0]["username"], "farmer_user")
 
     def test_non_admin_forbidden(self):
-        _auth(self.client, self.farmer)
+        self.authenticate_verified_farmer()
         self.assertEqual(self.client.get(self.URL).status_code, status.HTTP_403_FORBIDDEN)
 
 
@@ -192,7 +198,7 @@ class AdminListingTests(AdminAPIBase):
         self.assertEqual(self.client.delete(self._delete_url(99999)).status_code, status.HTTP_404_NOT_FOUND)
 
     def test_non_admin_cannot_delete(self):
-        _auth(self.client, self.farmer)
+        self.authenticate_verified_farmer()
         self.assertEqual(self.client.delete(self._delete_url(self.listing.pk)).status_code, status.HTTP_403_FORBIDDEN)
 
 
@@ -264,7 +270,7 @@ class AdminPriceTests(AdminAPIBase):
         self.assertEqual(r.data["source"], "MANUAL")
 
     def test_non_admin_cannot_add_price(self):
-        _auth(self.client, self.farmer)
+        self.authenticate_verified_farmer()
         r = self.client.post(self.URL, {
             "crop_id": self.crop.pk, "date": "2026-01-01",
             "min_price": "10.00", "max_price": "20.00",
@@ -297,7 +303,7 @@ class AdminScraperRunTests(AdminAPIBase):
         self.assertEqual(r.status_code, status.HTTP_429_TOO_MANY_REQUESTS)
 
     def test_non_admin_cannot_run_scraper(self):
-        _auth(self.client, self.farmer)
+        self.authenticate_verified_farmer()
         self.assertEqual(self.client.post(self.URL).status_code, status.HTTP_403_FORBIDDEN)
 
     def test_unauthenticated_cannot_run_scraper(self):

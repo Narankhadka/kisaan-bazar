@@ -1,6 +1,8 @@
 """
 URL configuration for किसान बजार.
 """
+from pathlib import Path
+
 from django.contrib import admin
 from django.urls import path, include
 from django.conf import settings
@@ -24,4 +26,8 @@ urlpatterns = [
 ]
 
 if settings.DEBUG:
-    urlpatterns += static(settings.MEDIA_URL, document_root=settings.MEDIA_ROOT)
+    # Identity documents are served only through the permission-checked API.
+    for folder in ("listings", "profile_photos"):
+        urlpatterns += static(
+            f"{settings.MEDIA_URL}{folder}/", document_root=Path(settings.MEDIA_ROOT) / folder,
+        )
