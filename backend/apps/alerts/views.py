@@ -2,6 +2,7 @@ from rest_framework import generics, permissions, status
 from rest_framework.response import Response
 from rest_framework.views import APIView
 
+from apps.users.permissions import IsAdmin
 from .models import PriceAlert
 from .serializers import PriceAlertSerializer
 from .sms import SparrowSMS
@@ -42,7 +43,7 @@ class TestSMSView(APIView):
 
     Returns 200 on success, 400/503 on failure.
     """
-    permission_classes = (permissions.IsAdminUser,)
+    permission_classes = (IsAdmin,)
 
     def post(self, request):
         phone = request.data.get("phone", "").strip()

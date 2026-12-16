@@ -45,9 +45,7 @@ class SparrowSMS:
             False — Not configured, network error, or API rejection.
         """
         if not self.is_configured():
-            logger.debug(
-                "Sparrow SMS not configured — skipping SMS to %s", phone
-            )
+            logger.debug("Sparrow SMS not configured")
             return False
 
         if not phone:
@@ -68,55 +66,22 @@ class SparrowSMS:
             data = resp.json()
             # Sparrow returns response_code 200 on success
             if data.get("response_code") == 200:
-                logger.info(
-                    "SMS sent to %s | credits_remaining=%s",
-                    phone,
-                    data.get("credits_remaining", "?"),
-                )
+                logger.info("SMS accepted by provider")
                 return True
-
-            # Non-200 response_code means API-level failure
-            logger.warning(
-                "Sparrow SMS rejected for %s: %s",
-                phone,
-                data.get("message", resp.text[:200]),
-            )
-            return False
-
+            logger.warning("SMS rejected by provider")
         except requests.Timeout:
-            logger.warning("Sparrow SMS timed out for %s", phone)
-            return False
-        except requests.HTTPError as exc:
-            logger.warning("Sparrow SMS HTTP error for %s: %s", phone, exc)
-            return False
-        except Exception as exc:
-            logger.exception("Sparrow SMS unexpected error for %s: %s", phone, exc)
-            return False
+            logger.warning("SMS provider timed out")
+        except requests.RequestException:
+            logger.warning("SMS provider request failed")
+        except (TypeError, ValueError, AttributeError):
+            logger.warning("Invalid SMS provider response")
+        return False
 
 
 def send_otp_sms(phone: str, otp: str) -> bool:
-    """
-    Send OTP SMS for phone verification.
-    If Sparrow SMS is not configured, prints OTP to console for dev/test use.
-
-    Returns:
-        True  — SMS sent (or printed in dev mode).
-        False — empty phone number.
-    """
-    if not phone:
-        logger.warning("send_otp_sms called with empty phone number")
-        return False
-
+    """Never log or echo the challenge, even when SMS is unavailable."""
     message = f"किसान बजार: तपाईंको OTP कोड {otp} हो। यो १० मिनेटमा म्याद सकिन्छ।"
-    sms = SparrowSMS()
-
-    if sms.is_configured():
-        return sms.send_sms(phone, message)
-
-    # Dev mode: print to console instead of sending real SMS
-    print(f"[DEV OTP] Phone: {phone} | OTP: {otp}")
-    logger.info("[DEV OTP] Phone: %s | OTP: %s", phone, otp)
-    return True
+    return SparrowSMS().send_sms(phone, message)
 
 
 def build_price_alert_sms(crop_nepali: str, avg_price, threshold: str) -> str:

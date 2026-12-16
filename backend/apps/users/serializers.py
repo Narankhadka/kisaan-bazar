@@ -1,10 +1,15 @@
 import os
 import re
-from rest_framework import serializers
+
 from django.contrib.auth.password_validation import validate_password
 from django.core.exceptions import ValidationError as DjangoValidationError
-from .models import User
+from django.db import IntegrityError, transaction
+from django.db.models import Q
+from rest_framework import serializers
+from rest_framework.reverse import reverse
+
 from apps.crops.models import Crop
+from .models import User
 
 # All 77 Nepal districts (must match the frontend list)
 VALID_DISTRICTS = {
@@ -34,7 +39,7 @@ VALID_DISTRICTS = {
     'अछाम', 'बाजुरा', 'बझाङ', 'दार्चुला',
 }
 
-_NEPAL_PHONE_RE = re.compile(r'^(97|98)\d{8}$')
+_NEPAL_PHONE_RE = re.compile(r'^(97|98)[0-9]{8}$')
 _ALLOWED_PHOTO_EXT = {'.jpg', '.jpeg', '.png', '.webp'}
 _ALLOWED_ID_EXT = {'.jpg', '.jpeg', '.png'}
 _MAX_PROFILE_BYTES = 2 * 1024 * 1024   # 2 MB
@@ -55,7 +60,20 @@ def validate_district(value):
         )
 
 
-class RegisterSerializer(serializers.ModelSerializer):
+class ProfilePhotoMixin:
+    def validate_profile_photo(self, value):
+        if value:
+            ext = os.path.splitext(value.name)[1].lower()
+            if ext not in _ALLOWED_PHOTO_EXT:
+                raise serializers.ValidationError("jpg, jpeg, png, webp मात्र मान्य छ।")
+            if value.size > _MAX_PROFILE_BYTES:
+                raise serializers.ValidationError("प्रोफाइल फोटो २MB भन्दा बढी हुँदैन।")
+        return value
+
+
+class RegisterSerializer(ProfilePhotoMixin, serializers.ModelSerializer):
+    role = serializers.ChoiceField(choices=(User.Role.BUYER, User.Role.FARMER), default=User.Role.BUYER)
+    phone = serializers.CharField(required=True, allow_blank=False, max_length=10)
     password = serializers.CharField(write_only=True, min_length=8)
     main_crops = serializers.PrimaryKeyRelatedField(
         queryset=Crop.objects.all(), many=True, required=False
@@ -72,9 +90,15 @@ class RegisterSerializer(serializers.ModelSerializer):
             "id_front_photo", "id_back_photo",
         )
 
+        extra_kwargs = {
+            "id_number": {"write_only": True},
+            "id_front_photo": {"write_only": True},
+            "id_back_photo": {"write_only": True},
+        }
+
     def validate_phone(self, value):
         validate_nepal_phone(value)
-        if User.objects.filter(phone=value).exists():
+        if User.objects.filter(Q(phone=value) | Q(username=value)).exists():
             raise serializers.ValidationError(
                 "यो फोन नम्बर पहिले नै दर्ता भएको छ।"
             )
@@ -89,15 +113,6 @@ class RegisterSerializer(serializers.ModelSerializer):
             validate_password(value)
         except DjangoValidationError as e:
             raise serializers.ValidationError(list(e.messages))
-        return value
-
-    def validate_profile_photo(self, value):
-        if value:
-            ext = os.path.splitext(value.name)[1].lower()
-            if ext not in _ALLOWED_PHOTO_EXT:
-                raise serializers.ValidationError("jpg, jpeg, png, webp मात्र मान्य छ।")
-            if value.size > _MAX_PROFILE_BYTES:
-                raise serializers.ValidationError("प्रोफाइल फोटो २MB भन्दा बढी हुँदैन।")
         return value
 
     def _validate_id_photo(self, value):
@@ -131,13 +146,19 @@ class RegisterSerializer(serializers.ModelSerializer):
         validated_data["username"] = validated_data["phone"]
         user = User(**validated_data)
         user.set_password(password)
-        user.save()
-        if main_crops:
-            user.main_crops.set(main_crops)
+        try:
+            with transaction.atomic():
+                user.save()
+                if main_crops:
+                    user.main_crops.set(main_crops)
+        except IntegrityError:
+            # Concurrent registrations share the unique username constraint.
+            self.validate_phone(user.phone)
+            raise
         return user
 
 
-class UserSerializer(serializers.ModelSerializer):
+class UserSerializer(ProfilePhotoMixin, serializers.ModelSerializer):
     class Meta:
         model = User
         fields = (
@@ -147,11 +168,31 @@ class UserSerializer(serializers.ModelSerializer):
             "profile_photo", "id_type", "is_id_verified", "is_verified",
             "is_phone_verified",
         )
-        read_only_fields = ("id", "is_verified", "is_id_verified", "is_phone_verified")
+        read_only_fields = (
+            "id", "username", "phone", "role", "id_type", "is_verified",
+            "is_id_verified", "is_phone_verified",
+        )
 
-    def validate_phone(self, value):
-        validate_nepal_phone(value)
-        return value
+    def validate(self, attrs):
+        protected = set(self.Meta.read_only_fields) | {
+            "is_staff", "is_superuser", "is_active", "groups", "user_permissions",
+            "password", "phone_otp", "phone_otp_created_at",
+        }
+        errors = {}
+        for field in protected.intersection(self.initial_data):
+            # Existing profile forms submit the current phone with each edit.
+            if field == "phone" and self.initial_data[field] == self.instance.phone:
+                continue
+            errors[field] = "यो विवरण परिवर्तन गर्न मिल्दैन।"
+        if errors:
+            raise serializers.ValidationError(errors)
+        return attrs
+
+    def update(self, instance, validated_data):
+        for field, value in validated_data.items():
+            setattr(instance, field, value)
+        instance.save(update_fields=[*validated_data, "updated_at"])
+        return instance
 
     def validate_district(self, value):
         validate_district(value)
@@ -159,7 +200,22 @@ class UserSerializer(serializers.ModelSerializer):
 
 
 class AdminUserSerializer(serializers.ModelSerializer):
-    """Extended serializer for admin user management — includes ID photo fields."""
+    """Only return links to the authenticated document endpoint."""
+
+    id_front_photo = serializers.SerializerMethodField()
+    id_back_photo = serializers.SerializerMethodField()
+
+    def _document_url(self, user, side):
+        return reverse(
+            "admin-document", kwargs={"pk": user.pk, "side": side},
+            request=self.context.get("request"),
+        )
+
+    def get_id_front_photo(self, user):
+        return self._document_url(user, "front") if user.id_front_photo else None
+
+    def get_id_back_photo(self, user):
+        return self._document_url(user, "back") if user.id_back_photo else None
 
     class Meta:
         model = User

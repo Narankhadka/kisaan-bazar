@@ -25,18 +25,17 @@ class ListingSerializer(serializers.ModelSerializer):
         queryset=Crop.objects.all(),
         write_only=True,
     )
-    farmer_name = serializers.CharField(source="farmer.username", read_only=True)
-    farmer_phone = serializers.CharField(source="farmer.phone", read_only=True)
+    farmer_name = serializers.CharField(source="farmer.display_name", read_only=True)
     is_saved = serializers.SerializerMethodField()
 
     class Meta:
         model = Listing
         fields = (
-            "id", "farmer_name", "farmer_phone", "crop", "crop_id",
+            "id", "farmer_name", "crop", "crop_id",
             "quantity_kg", "asking_price", "description",
             "district", "is_available", "photo", "created_at", "is_saved"
         )
-        read_only_fields = ("id", "farmer_name", "farmer_phone", "created_at", "is_saved")
+        read_only_fields = ("id", "farmer_name", "created_at", "is_saved")
 
     def get_is_saved(self, obj):
         request = self.context.get("request")

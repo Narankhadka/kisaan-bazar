@@ -35,11 +35,6 @@ def _esewa_signature(total_amount_str, transaction_uuid, product_code):
     ).digest()
     signature = base64.b64encode(sig).decode('utf-8')
 
-    # Debug — remove before production
-    print(f"[eSewa] Secret (first 4): {secret[:4]}...")
-    print(f"[eSewa] Message: {message}")
-    print(f"[eSewa] Signature: {signature}")
-
     return signature
 
 
@@ -225,5 +220,5 @@ class VerifyPaymentView(APIView):
             "ref_id":           ref_id,
             "amount_paid":      str(order.amount_paid),
             "crop_name":        order.listing.crop.name_nepali,
-            "farmer_name":      order.listing.farmer.username,
+            "farmer_name":      order.listing.farmer.display_name,
         })
