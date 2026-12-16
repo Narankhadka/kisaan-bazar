@@ -247,7 +247,7 @@ export default function ProfilePage() {
       .then(({ data }) => setCrops(data.results || []))
       .catch(() => {});
     return () => controller.abort();
-  }, [user]);
+  }, [user, navigate]);
 
   const handleLogout = () => { logout(); navigate('/login'); };
 

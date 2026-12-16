@@ -1155,7 +1155,7 @@ export default function DashboardPage() {
       .catch(() => {})
       .finally(() => setLoadingOrders(false));
     return () => controller.abort();
-  }, [user, authLoading]);
+  }, [user, authLoading, navigate]);
 
   if (authLoading) {
     return (

@@ -145,22 +145,18 @@ export default function VerifyPhonePage() {
   const timerRef  = useRef(null);
   const resendRef = useRef(null);
 
-  // Redirect if already verified
-  useEffect(() => {
-    if (user?.is_phone_verified) {
-      navigateToDashboard();
-    }
-  }, [user]);
-
-  const navigateToDashboard = () => {
+  const navigateToDashboard = useCallback(() => {
     if (user?.role === 'FARMER') navigate('/dashboard', { replace: true });
     else if (user?.role === 'BUYER') navigate('/buyer-dashboard', { replace: true });
     else navigate('/', { replace: true });
-  };
+  }, [navigate, user?.role]);
+
+  useEffect(() => {
+    if (user?.is_phone_verified) navigateToDashboard();
+  }, [user?.is_phone_verified, navigateToDashboard]);
 
   // Send OTP on mount and restart timers
   const sendOTP = useCallback(async () => {
-    setError('');
     try {
       const { data } = await api.post('/auth/send-otp/');
       setDevMode(!!data.dev_mode);
@@ -170,16 +166,19 @@ export default function VerifyPhonePage() {
     } catch (err) {
       const msg = err?.response?.data?.error || '';
       if (msg.includes('धेरै') || err?.response?.status === 429) {
-        setError(t('otp.err_rate_limit'));
+        setError('otp.err_rate_limit');
       } else {
-        setError(t('otp.err_generic'));
+        setError('otp.err_generic');
       }
     }
-  }, [t]);
-
-  useEffect(() => {
-    sendOTP();
   }, []);
+
+  const requestedFor = useRef(null);
+  useEffect(() => {
+    if (!user || user.is_phone_verified || requestedFor.current === user.id) return;
+    requestedFor.current = user.id;
+    sendOTP();
+  }, [user, sendOTP]);
 
   // OTP expiry countdown
   useEffect(() => {
@@ -232,11 +231,11 @@ export default function VerifyPhonePage() {
     } catch (err) {
       const msg = err?.response?.data?.error || '';
       if (msg.includes('म्याद')) {
-        setError(t('otp.err_expired'));
+        setError('otp.err_expired');
       } else if (msg.includes('गलत')) {
-        setError(t('otp.err_wrong'));
+        setError('otp.err_wrong');
       } else {
-        setError(t('otp.err_generic'));
+        setError('otp.err_generic');
       }
       triggerShake();
       setDigits(Array(6).fill(''));
@@ -346,7 +345,7 @@ export default function VerifyPhonePage() {
 
               {/* Error */}
               {error && (
-                <p className="text-center text-sm text-red-600 font-medium">{error}</p>
+                <p className="text-center text-sm text-red-600 font-medium">{t(error)}</p>
               )}
 
               {/* Timer */}

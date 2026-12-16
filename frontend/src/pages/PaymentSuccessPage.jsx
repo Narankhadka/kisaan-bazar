@@ -1,4 +1,4 @@
-import { useEffect, useState } from 'react';
+import { useEffect, useRef, useState } from 'react';
 import { useSearchParams, Link } from 'react-router-dom';
 import api from '../api/axios';
 import { useLanguage } from '../context/LanguageContext';
@@ -29,28 +29,27 @@ function XIcon() {
 
 export default function PaymentSuccessPage() {
   const [searchParams] = useSearchParams();
+  const data = searchParams.get('data');
+  return <PaymentResult key={data} data={data} />;
+}
+
+function PaymentResult({ data }) {
   const { t } = useLanguage();
-  const [verifying, setVerifying] = useState(true);
-  const [result,    setResult]    = useState(null);  // { status, order_id, ref_id, amount_paid, crop_name, farmer_name }
-  const [error,     setError]     = useState('');
+  const [result, setResult] = useState(null);
+  const [failure, setFailure] = useState(null);
+  const started = useRef(false);
 
   useEffect(() => {
-    const data = searchParams.get('data');
-    if (!data) {
-      setError(t('pay.no_data'));
-      setVerifying(false);
-      return;
-    }
-
+    // Strict Mode can replay this effect for the same payment.
+    if (!data || started.current) return;
+    started.current = true;
     api.post('/orders/verify-payment/', { data })
-      .then(({ data: res }) => setResult(res))
-      .catch(err => {
-        const msg = err.response?.data?.detail;
-        setError(msg || t('pay.verify_failed'));
-      })
-      .finally(() => setVerifying(false));
-  }, []);   // eslint-disable-line react-hooks/exhaustive-deps
+      .then(response => setResult(response.data || {}))
+      .catch(err => setFailure(err.response?.data?.detail || ''));
+  }, [data]);
 
+  const verifying = data && !result && failure === null;
+  const error = !data ? t('pay.no_data') : failure === '' ? t('pay.verify_failed') : failure;
   if (verifying) {
     return (
       <div className="min-h-screen bg-gray-50 flex flex-col items-center justify-center gap-4 px-4">

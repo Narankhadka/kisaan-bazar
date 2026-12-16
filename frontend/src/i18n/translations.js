@@ -211,6 +211,8 @@ const ne = {
   'reg.err_business_type': 'व्यवसायको प्रकार छान्नुस्',
   'reg.err_id_number':  'परिचयपत्र नम्बर आवश्यक छ',
   'reg.err_id_front':   'परिचयपत्रको अगाडिको फोटो आवश्यक छ',
+  'request.load_failed': 'डाटा लोड हुन सकेन। पुनः प्रयास गर्नुस्।',
+  'request.action_failed': 'कार्य पूरा हुन सकेन। पुनः प्रयास गर्नुस्।',
   'reg.page_load_error': 'पृष्ठ लोड हुन सकेन',
   'reg.retry':          'पुनः प्रयास गर्नुस्',
 
@@ -783,6 +785,8 @@ const en = {
   'reg.err_business_type': 'Please select a business type',
   'reg.err_id_number':  'ID number is required',
   'reg.err_id_front':   'Front photo of ID is required',
+  'request.load_failed': 'Could not load data. Please try again.',
+  'request.action_failed': 'Could not complete this action. Please try again.',
   'reg.page_load_error': 'Page failed to load',
   'reg.retry':          'Try Again',
 

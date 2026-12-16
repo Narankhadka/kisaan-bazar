@@ -16,50 +16,53 @@ export default function ListingsPage() {
   const [page, setPage]             = useState(1);
   const [hasNext, setHasNext]       = useState(false);
 
-  // Filter-triggered fetch (aborted when filters change or component unmounts)
+  const [retry, setRetry] = useState(0);
+
   useEffect(() => {
     const controller = new AbortController();
+    const { signal } = controller;
+    const params = { page };
+    if (district) params.district = district;
+    if (search) params.crop = search;
+    api.get('/listings/', { params, signal })
+      .then(({ data }) => {
+        if (signal.aborted) return;
+        const rows = data.results || [];
+        setListings(prev => page === 1 ? rows : [...prev, ...rows]);
+        setHasNext(!!data.next);
+      })
+      .catch(() => { if (!signal.aborted) setError(true); })
+      .finally(() => { if (!signal.aborted) setLoading(false); });
+    return () => controller.abort();
+  }, [district, search, page, retry]);
+
+  const resetResults = () => {
     setLoading(true);
     setError(false);
-    const params = { page: 1 };
-    if (district) params.district = district;
-    if (search)   params.crop     = search;
-    api.get('/listings/', { params, signal: controller.signal })
-      .then(({ data }) => {
-        setListings(data.results || []);
-        setHasNext(!!data.next);
-        setPage(1);
-      })
-      .catch(err => { if (err?.code !== 'ERR_CANCELED') setError(true); })
-      .finally(() => setLoading(false));
-    return () => controller.abort();
-  }, [district, search]);
+    setPage(1);
+    setListings([]);
+  };
 
-  // Load-more (no abort needed — user triggered, page append)
-  const fetchListings = (nextPage) => {
-    setLoading(true);
-    const params = { page: nextPage };
-    if (district) params.district = district;
-    if (search)   params.crop     = search;
-    api.get('/listings/', { params })
-      .then(({ data }) => {
-        setListings(prev => [...prev, ...(data.results || [])]);
-        setHasNext(!!data.next);
-        setPage(nextPage);
-      })
-      .catch(() => setError(true))
-      .finally(() => setLoading(false));
+  const changeDistrict = (value) => {
+    if (value === district) return;
+    resetResults();
+    setDistrict(value);
   };
 
   const handleSearch = (e) => {
     e.preventDefault();
+    if (search === cropQ) return;
+    resetResults();
     setSearch(cropQ);
   };
 
   const handleOrder  = (l) => setOrderListing(l);
   const handleClose  = (ok) => { setOrderListing(null); if (ok) setSuccess(true); };
 
-  const loadMore = () => { fetchListings(page + 1); };
+  const loadMore = () => {
+    setLoading(true);
+    setPage(current => current + 1);
+  };
 
   return (
     <div className="pb-24 md:pb-10">
@@ -84,7 +87,7 @@ export default function ListingsPage() {
           {/* District filter scroll */}
           <div className="flex gap-2 overflow-x-auto pb-1 scrollbar-hide">
             <button
-              onClick={() => setDistrict('')}
+              onClick={() => changeDistrict('')}
               className="whitespace-nowrap px-3 py-1 rounded-full text-xs font-medium border transition-all"
               style={!district
                 ? { backgroundColor: 'white', color: '#1a6b2e', borderColor: 'white' }
@@ -96,7 +99,7 @@ export default function ListingsPage() {
             {ALL_DISTRICTS.map(d => (
               <button
                 key={d}
-                onClick={() => setDistrict(d)}
+                onClick={() => changeDistrict(d)}
                 className="whitespace-nowrap px-3 py-1 rounded-full text-xs font-medium border transition-all"
                 style={district === d
                   ? { backgroundColor: 'white', color: '#1a6b2e', borderColor: 'white' }
@@ -130,7 +133,7 @@ export default function ListingsPage() {
             <p className="font-medium text-gray-600">सर्भर समस्या भयो</p>
             <p className="text-sm mt-1">इन्टरनेट जडान जाँच गर्नुस् र पुन: प्रयास गर्नुस्।</p>
             <button
-              onClick={() => fetchListings(true)}
+              onClick={() => { setError(false); setLoading(true); setRetry(n => n + 1); }}
               className="mt-4 text-sm px-5 py-2.5 rounded-xl font-medium text-white cursor-pointer hover:opacity-90 transition-opacity"
               style={{ backgroundColor: '#1a6b2e', minHeight: '44px' }}
             >

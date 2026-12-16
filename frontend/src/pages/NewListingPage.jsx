@@ -18,10 +18,16 @@ export default function NewListingPage() {
   const [error, setError]           = useState('');
 
   useEffect(() => {
-    if (user && user.role !== 'FARMER') navigate('/');
-    if (!user) navigate('/login');
-    api.get('/crops/').then(({ data }) => setCrops(data.results || []));
-  }, [user]);
+    if (!user) { navigate('/login'); return; }
+    if (user.role !== 'FARMER') { navigate('/'); return; }
+    const controller = new AbortController();
+    api.get('/crops/', { signal: controller.signal })
+      .then(({ data }) => setCrops(data.results || []))
+      .catch(() => {
+        if (!controller.signal.aborted) setError('बालीको सूची लोड हुन सकेन। पुनः प्रयास गर्नुस्।');
+      });
+    return () => controller.abort();
+  }, [user, navigate]);
 
   const set = (k, v) => setForm(f => ({ ...f, [k]: v }));
 

@@ -895,7 +895,7 @@ export default function BuyerDashboardPage() {
       .catch(() => {})
       .finally(() => setLoadingOrders(false));
     return () => controller.abort();
-  }, [user, authLoading]);
+  }, [user, authLoading, navigate]);
 
   if (authLoading) {
     return (

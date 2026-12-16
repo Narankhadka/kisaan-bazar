@@ -1,4 +1,4 @@
-import { useState, useEffect, useRef } from 'react';
+import { useState, useEffect, useCallback } from 'react';
 import { useSearchParams } from 'react-router-dom';
 import api from '../api/axios';
 import PriceCard from '../components/PriceCard';
@@ -11,15 +11,16 @@ export default function PricePage() {
   const { lang, t } = useLanguage();
   const [searchParams, setSearchParams] = useSearchParams();
 
-  const [prices, setPrices]             = useState([]);
-  const [loading, setLoading]           = useState(true);
-  const [inputVal, setInputVal]         = useState(searchParams.get('q') || '');
-  // `search` is the committed API term (may be translated Nepali)
-  const [search, setSearch]             = useState(() => translateToNepali(searchParams.get('q') || ''));
+  const query = searchParams.get('q') || '';
+  const [draft, setDraft] = useState(null);
+  const inputVal = draft ?? query;
+  const search = translateToNepali(query.trim());
+  const [response, setResponse] = useState(null);
   const [cat, setCat]                   = useState('');
   const [selectedPrice, setSelectedPrice] = useState(null);
 
-  const isFirstRender = useRef(true);
+  const loading = response?.search !== search || response?.cat !== cat;
+  const prices = response?.prices || [];
 
   const CATEGORIES = [
     { key: '',          label: t('prices.all') },
@@ -31,48 +32,42 @@ export default function PricePage() {
   // Fetch whenever committed search term or category changes
   useEffect(() => {
     const controller = new AbortController();
-    setLoading(true);
     const params = { page_size: 100 };
     if (search) params.crop = search;
     if (cat)    params.category = cat;
     api.get('/prices/today/', { params, signal: controller.signal })
-      .then(({ data }) => setPrices(data.results || []))
-      .catch(err => { if (err?.code !== 'ERR_CANCELED') setPrices([]); })
-      .finally(() => setLoading(false));
+      .then(({ data }) => {
+        if (!controller.signal.aborted) setResponse({ search, cat, prices: data.results || [] });
+      })
+      .catch(() => {
+        if (!controller.signal.aborted) setResponse({ search, cat, error: true });
+      });
     return () => controller.abort();
   }, [search, cat]);
 
-  // Debounce: commit search 600ms after the user stops typing
-  useEffect(() => {
-    if (isFirstRender.current) {
-      isFirstRender.current = false;
-      return;
-    }
-    const timer = setTimeout(() => commitSearch(inputVal), 600);
-    return () => clearTimeout(timer);
-  }, [inputVal]);
+  // The URL holds the submitted search. Only unsubmitted edits need a timer.
+  const commitSearch = useCallback((raw) => {
+    const term = raw.trim();
+    setDraft(null);
+    if (term !== query) setSearchParams(term ? { q: term } : {});
+  }, [query, setSearchParams, setDraft]);
 
-  // Translate + commit (used by debounce, Enter, and search button)
-  const commitSearch = (raw) => {
-    const term = translateToNepali(raw.trim());
-    setSearch(term);
-    if (raw.trim()) setSearchParams({ q: raw.trim() });
-    else setSearchParams({});
-  };
+  useEffect(() => {
+    if (draft === null) return;
+    const timer = setTimeout(() => commitSearch(draft), 600);
+    return () => clearTimeout(timer);
+  }, [draft, commitSearch]);
 
   const handleSubmit = (e) => {
     e.preventDefault();
     commitSearch(inputVal);
   };
 
-  const handleClear = () => {
-    setInputVal('');
-    setSearch('');
-    setSearchParams({});
-  };
+  const handleClear = () => commitSearch('');
 
   // Result count text
   const resultInfo = () => {
+    if (response?.error) return t('request.load_failed');
     const n = prices.length;
     if (n === 0) {
       return lang === 'en' ? 'No results found' : 'कुनै नतिजा भेटिएन';
@@ -93,7 +88,7 @@ export default function PricePage() {
             <input
               type="text"
               value={inputVal}
-              onChange={e => setInputVal(e.target.value)}
+              onChange={e => setDraft(e.target.value)}
               placeholder={t('prices.search')}
               className="w-full bg-white/20 border border-white/30 rounded-2xl px-4 py-2.5 pr-20 text-white placeholder-green-200 text-sm focus:outline-none focus:bg-white/30 transition-colors"
             />
