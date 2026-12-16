@@ -1,7 +1,9 @@
 import { lazy, Suspense, useEffect } from 'react';
 import { BrowserRouter, Routes, Route, Navigate, useLocation, Link, useNavigate } from 'react-router-dom';
-import { AuthProvider, useAuth } from './context/AuthContext';
-import { LanguageProvider, useLanguage } from './context/LanguageContext';
+import { AuthProvider } from './context/AuthProvider';
+import { useAuth } from './context/AuthContext';
+import { LanguageProvider } from './context/LanguageProvider';
+import { useLanguage } from './context/LanguageContext';
 import BottomNav from './components/BottomNav';
 import TopNav from './components/TopNav';
 import Footer from './components/Footer';

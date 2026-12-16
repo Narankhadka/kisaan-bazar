@@ -52,12 +52,12 @@ const ID_TYPES = [
 ];
 
 const BUSINESS_TYPES_NE = [
-  'व्यक्तिगत', 'होटल-रेस्टुरेन्ट', 
+  'व्यक्तिगत', 'होटल-रेस्टुरेन्ट',
   'सुपरमार्केट', 'थोक व्यापारी', 'अन्य',
 ];
 
 const BUSINESS_TYPES_EN = [
-  'Individual', 'Hotel/Restaurant', 
+  'Individual', 'Hotel/Restaurant',
   'Supermarket', 'Wholesaler', 'Other',
 ];
 
@@ -324,7 +324,6 @@ function RegisterForm() {
     return Object.keys(e).length === 0;
   };
 
-  const totalSteps = form.role === 'BUYER' ? 2 : 3;
 
   const handleNext = () => {
     if (step === 1 && validateStep1()) { setErrors({}); setStep(2); }
@@ -740,7 +739,7 @@ function RegisterForm() {
             </option>
                     ))}
                   </select>
-            {fieldError('business_type') && 
+            {fieldError('business_type') &&
                   <p className={ERROR}>
               {fieldError('business_type')}
                  </p>}
