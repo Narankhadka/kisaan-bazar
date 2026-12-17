@@ -1,3 +1,4 @@
+import { errorKey } from '../api/feedback';
 import { useState, useEffect, useMemo } from 'react';
 import api from '../api/axios';
 import { useLanguage } from '../context/LanguageContext';
@@ -154,15 +155,48 @@ function OverviewTab({ t, stats, failed }) {
 
 // ── ID Verification Modal ─────────────────────────────────────────────────────
 
-function IDModal({ actionFailed, user, onClose, onVerify, onReject }) {
+function DocumentPreview({ userId, side, label }) {
+  const { t } = useLanguage();
+  const [url, setUrl] = useState('');
+  const [error, setError] = useState('');
+
+  useEffect(() => {
+    const controller = new AbortController();
+    let preview;
+    api.get(`/admin/users/${userId}/documents/${side}/`, {
+      responseType: 'blob', signal: controller.signal,
+    }).then(({ data }) => {
+      if (controller.signal.aborted) return;
+      if (!['image/jpeg', 'image/png'].includes(data.type)) {
+        setError('request.load_failed');
+        return;
+      }
+      preview = URL.createObjectURL(data);
+      setUrl(preview);
+    }).catch(err => {
+      if (!controller.signal.aborted) {
+        setError(err.response?.status === 404 ? 'admin.no_photo' : errorKey(err));
+      }
+    });
+    return () => {
+      controller.abort();
+      if (preview) URL.revokeObjectURL(preview);
+    };
+  }, [userId, side]);
+
+  if (error) return <p role="alert" className="text-xs text-red-600">{t(error)}</p>;
+  if (!url) return <SpinIcon />;
+  return (
+    <a href={url} target="_blank" rel="noreferrer">
+      <img src={url} alt={label} className="rounded-xl border border-gray-200 w-full object-cover max-h-40 hover:opacity-90 transition-opacity"
+        onError={() => setError('request.load_failed')} />
+    </a>
+  );
+}
+
+function IDModal({ actionFailed, user, onClose, onDecision, saving }) {
   const { t } = useLanguage();
   if (!user) return null;
-  const BASE = 'http://localhost:8000';
-  const imgUrl = (path) => {
-    if (!path) return null;
-    if (path.startsWith('http')) return path;
-    return `${BASE}/${path.replace(/^\//, '')}`;
-  };
 
   return (
     <div
@@ -170,7 +204,7 @@ function IDModal({ actionFailed, user, onClose, onVerify, onReject }) {
       onClick={e => e.target === e.currentTarget && onClose()}
     >
       <div className="bg-white rounded-2xl shadow-xl w-full max-w-lg overflow-hidden">
-        {actionFailed && <RequestError action />}
+        {actionFailed && <p role="alert" className="text-sm text-red-600">{t(actionFailed)}</p>}
         <div className="flex items-center justify-between px-5 py-4 border-b border-gray-100">
           <h3 className="font-bold text-gray-900">{t('admin.id_review_title')}</h3>
           <button type="button" onClick={onClose} className="text-gray-400 hover:text-gray-600 text-xl leading-none">&times;</button>
@@ -185,17 +219,18 @@ function IDModal({ actionFailed, user, onClose, onVerify, onReject }) {
             <div><span className="text-gray-500">{t('admin.id_number_label')}:</span> <span className="font-medium">{user.id_number || '—'}</span></div>
           </div>
           <div className="grid grid-cols-2 gap-3">
-            {[[t('admin.id_front_label'), user.id_front_photo], [t('admin.id_back_label'), user.id_back_photo]].map(([label, path]) => (
-              <div key={label}>
-                <p className="text-xs text-gray-500 mb-1">{label}</p>
-                {imgUrl(path)
-                  ? <a href={imgUrl(path)} target="_blank" rel="noreferrer">
-                      <img src={imgUrl(path)} alt={label} className="rounded-xl border border-gray-200 w-full object-cover max-h-40 hover:opacity-90 transition-opacity" onError={e => { e.target.src = '/placeholder.png'; }} />
-                    </a>
-                  : <div className="rounded-xl border border-dashed border-gray-300 bg-gray-50 h-28 flex items-center justify-center text-xs text-gray-400">{t('admin.no_photo')}</div>
-                }
-              </div>
-            ))}
+            {['front', 'back'].map(side => {
+              const label = t(`admin.id_${side}_label`);
+              const path = user[`id_${side}_photo`];
+              return (
+                <div key={side}>
+                  <p className="text-xs text-gray-500 mb-1">{label}</p>
+                  {path
+                    ? <DocumentPreview key={`${user.id}:${path}`} userId={user.id} side={side} label={label} />
+                    : <div className="rounded-xl border border-dashed border-gray-300 bg-gray-50 h-28 flex items-center justify-center text-xs text-gray-400">{t('admin.no_photo')}</div>}
+                </div>
+              );
+            })}
           </div>
           <div className="flex items-center gap-2 pt-1">
             <span className="text-xs text-gray-500">{t('admin.current_status')}:</span>
@@ -207,7 +242,8 @@ function IDModal({ actionFailed, user, onClose, onVerify, onReject }) {
         <div className="flex gap-3 px-5 py-4 border-t border-gray-100">
           <button
             type="button"
-            onClick={() => onVerify(user)}
+            disabled={saving}
+            onClick={() => onDecision(user, 'verify')}
             className="flex-1 py-2.5 rounded-xl text-white text-sm font-bold hover:opacity-90 transition-opacity"
             style={{ backgroundColor: GREEN }}
           >
@@ -215,7 +251,8 @@ function IDModal({ actionFailed, user, onClose, onVerify, onReject }) {
           </button>
           <button
             type="button"
-            onClick={() => onReject(user)}
+            disabled={saving}
+            onClick={() => onDecision(user, 'reject')}
             className="flex-1 py-2.5 rounded-xl text-white text-sm font-bold hover:opacity-90 transition-opacity"
             style={{ backgroundColor: RED }}
           >
@@ -274,7 +311,10 @@ function useAdminTable(url, params) {
     if (loading || !page.next) return;
     setPage({ ...page, appending: true, failed: false });
     try {
-      const { data } = await api.get(page.next, { signal: page.signal });
+      // DRF pagination can include the backend host. Keep credentials on our API origin.
+      const next = new URL(page.next, window.location.origin);
+      if (next.pathname !== '/api' + url) throw new Error('Unexpected page URL');
+      const { data } = await api.get(url + next.search, { signal: page.signal });
       if (page.signal.aborted) return;
       setRows(prev => [...prev, ...data.results]);
       setPage({ ...page, next: data.next, failed: false });
@@ -292,7 +332,7 @@ function useAdminTable(url, params) {
   };
 }
 
-function UsersTab({ t, pendingCount }) {
+function UsersTab({ t, pendingCount, refreshStats }) {
   const [search,     setSearch]     = useState('');
   const [role,       setRole]       = useState('');
   const [pending,    setPending]    = useState(false);
@@ -312,27 +352,21 @@ function UsersTab({ t, pendingCount }) {
     setTimeout(() => setToast(''), 3000);
   };
 
-  const verifyUser = async (user) => {
+  const [saving, setSaving] = useState(false);
+  const decide = async (user, action) => {
     setActionFailed(false);
+    setSaving(true);
     try {
-      const r = await api.patch(`/admin/users/${user.id}/verify/`, { action: 'verify' });
-      setUsers(prev => prev.map(u => u.id === user.id ? { ...u, is_id_verified: r.data.is_id_verified } : u));
+      const { data } = await api.patch(`/admin/users/${user.id}/verify/`, { action });
+      setUsers(prev => prev.map(u => u.id === data.id ? { ...u, is_id_verified: data.is_id_verified } : u)
+        .filter(u => !pending || !u.is_id_verified));
       setIdModal(null);
-      showToast(t('admin.verified_toast').replace('{name}', user.username));
-    } catch {
-      setActionFailed(true);
-    }
-  };
-
-  const rejectUser = async (user) => {
-    setActionFailed(false);
-    try {
-      await api.patch(`/admin/users/${user.id}/verify/`, { is_id_verified: false });
-      setUsers(prev => prev.map(u => u.id === user.id ? { ...u, is_id_verified: false } : u));
-      setIdModal(null);
-      showToast(t('admin.rejected_toast').replace('{name}', user.username));
-    } catch {
-      setActionFailed(true);
+      refreshStats();
+      showToast(t(data.is_id_verified ? 'admin.verified_toast' : 'admin.rejected_toast', { name: user.username }));
+    } catch (err) {
+      setActionFailed(errorKey(err));
+    } finally {
+      setSaving(false);
     }
   };
 
@@ -351,9 +385,9 @@ function UsersTab({ t, pendingCount }) {
       <IDModal
         actionFailed={actionFailed}
         user={idModal}
-        onClose={() => { setIdModal(null); setActionFailed(false); }}
-        onVerify={verifyUser}
-        onReject={rejectUser}
+        onClose={() => { if (saving) return; setIdModal(null); setActionFailed(false); }}
+        onDecision={decide}
+        saving={saving}
       />
 
       <h2 className="text-lg font-bold text-gray-900 mb-4">{t('admin.tab_users')}</h2>
@@ -587,7 +621,7 @@ function PricesTab({ t }) {
       setForm({ crop_id: '', date: '', min_price: '', max_price: '' });
       setShowForm(false);
     } catch (err) {
-      setMsg(err.response?.data?.detail || 'Error');
+      setMsg(t(errorKey(err)));
     }
     setSaving(false);
   };
@@ -692,7 +726,7 @@ function ScraperTab({ t }) {
       setMsg(t('admin.scraper_started'));
       setTimeout(reload, 1000);
     } catch (err) {
-      setMsg(err.response?.data?.detail || t('admin.scraper_limit'));
+      setMsg(t(err.response?.status === 429 ? 'admin.scraper_limit' : errorKey(err)));
     }
     setRunning(false);
   };
@@ -791,7 +825,7 @@ export default function AdminPanelPage() {
 
   const CONTENT = {
     overview: <OverviewTab t={t} stats={stats} failed={statsFailed} />,
-    users:    <UsersTab    t={t} pendingCount={pendingCount} />,
+    users:    <UsersTab    t={t} pendingCount={pendingCount} refreshStats={() => setStatsRevision(n => n + 1)} />,
     listings: <ListingsTab t={t} />,
     orders:   <OrdersTab   t={t} />,
     prices:   <PricesTab   t={t} />,

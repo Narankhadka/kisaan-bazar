@@ -1,3 +1,4 @@
+import { errorKey } from '../api/feedback';
 import { useState, useEffect } from 'react';
 import { useNavigate, Link } from 'react-router-dom';
 import api from '../api/axios';
@@ -36,8 +37,7 @@ function AlertSection({ crops, t }) {
       setAlerts(prev => [data, ...prev]);
       setForm({ crop: '', threshold_price: '', condition: 'BELOW', via_sms: true });
     } catch (err) {
-      const d = err.response?.data;
-      setError(typeof d === 'object' ? Object.values(d).flat().join(' ') : t('prof.no_alerts'));
+      setError(t(errorKey(err)));
     } finally {
       setSaving(false);
     }
@@ -150,9 +150,20 @@ function MyOrders({ t }) {
     return () => controller.abort();
   }, []);
 
+  const [orderError, setOrderError] = useState('');
   const handleStatus = async (id, newStatus) => {
-    await api.patch(`/orders/${id}/status/`, { status: newStatus });
-    setOrders(prev => prev.map(o => o.id === id ? { ...o, status: newStatus } : o));
+    setOrderError('');
+    try {
+      const { data } = await api.patch(`/orders/${id}/status/`, { status: newStatus });
+      setOrders(prev => prev.map(o => o.id === id
+        ? { ...o, status: data.status, buyer_phone: null, farmer_phone: null } : o));
+      if (['ACCEPTED', 'COMPLETED'].includes(data.status)) {
+        const response = await api.get('/orders/my/');
+        setOrders(response.data.results);
+      }
+    } catch (err) {
+      setOrderError(errorKey(err));
+    }
   };
 
   if (loading) return <Spinner size={6} />;
@@ -160,6 +171,7 @@ function MyOrders({ t }) {
 
   return (
     <div className="flex flex-col gap-3">
+      {orderError && <p role="alert" className="text-sm text-red-600">{t(orderError)}</p>}
       {orders.map(o => {
         const s = STATUS_LABELS[o.status] || STATUS_LABELS.PENDING;
         return (

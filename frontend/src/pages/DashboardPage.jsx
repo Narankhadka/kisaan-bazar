@@ -1,3 +1,4 @@
+import { errorKey } from '../api/feedback';
 import { useState, useEffect } from 'react';
 import { useNavigate } from 'react-router-dom';
 import { LineChart, Line, ResponsiveContainer } from 'recharts';
@@ -258,8 +259,7 @@ function ListingModal({ listing, crops, onClose, onSaved }) {
       onSaved(data, !!listing);
       onClose();
     } catch (err) {
-      const d = err.response?.data;
-      setError(typeof d === 'object' ? Object.values(d).flat().join(' ') : t('dash.listing_err'));
+      setError(t(errorKey(err)));
     } finally {
       setSaving(false);
     }
@@ -352,8 +352,7 @@ function AlertModal({ crops, onClose, onSaved }) {
       onSaved(data);
       onClose();
     } catch (err) {
-      const d = err.response?.data;
-      setError(typeof d === 'object' ? Object.values(d).flat().join(' ') : 'अलर्ट थप्न सकिएन।');
+      setError(t(errorKey(err)));
     } finally {
       setSaving(false);
     }
@@ -751,14 +750,27 @@ function OrdersTab({ orders, setOrders, loading }) {
     ? orders
     : orders.filter(o => o.status === filter);
 
+  const [orderError, setOrderError] = useState('');
   const handleStatus = async (id, newStatus) => {
-    await api.patch(`/orders/${id}/status/`, { status: newStatus });
-    setOrders(prev => prev.map(o => o.id === id ? { ...o, status: newStatus } : o));
-    setConfirm(null);
+    setOrderError('');
+    try {
+      const { data } = await api.patch(`/orders/${id}/status/`, { status: newStatus });
+      setOrders(prev => prev.map(o => o.id === id
+        ? { ...o, status: data.status, buyer_phone: null, farmer_phone: null } : o));
+      if (['ACCEPTED', 'COMPLETED'].includes(data.status)) {
+        const response = await api.get('/orders/my/');
+        setOrders(response.data.results);
+      }
+    } catch (err) {
+      setOrderError(errorKey(err));
+    } finally {
+      setConfirm(null);
+    }
   };
 
   return (
     <div>
+      {orderError && <p role="alert" className="text-sm text-red-600">{t(orderError)}</p>}
       <h2 className="font-semibold text-gray-800 mb-4">{t('dash.orders_title')}</h2>
 
       {/* Filter chips */}
@@ -798,7 +810,8 @@ function OrdersTab({ orders, setOrders, loading }) {
                     <div className="font-bold text-gray-800 text-sm">{o.crop_name ?? `#${o.id}`}</div>
                     <div className="text-xs text-gray-500 mt-0.5">
                       {o.buyer_name ?? '—'}
-                      {o.buyer_phone && <span className="ml-2"><PhoneIcon /> {o.buyer_phone}</span>}
+                      {['ACCEPTED', 'COMPLETED'].includes(o.status) && o.buyer_phone &&
+                        <a href={`tel:${o.buyer_phone}`} className="ml-2"><PhoneIcon /> {o.buyer_phone}</a>}
                     </div>
                   </div>
                   <span
@@ -964,13 +977,11 @@ function AlertsTab({ crops }) {
 // Tab 5: Profile
 // ═══════════════════════════════════════════════════════════════════════════
 function ProfileTab({ user: initialUser }) {
-  const [localUser, setLocalUser] = useState(initialUser);
+  const { user: localUser, updateProfile } = useAuth();
   const [editing,   setEditing]   = useState(false);
   const { t } = useLanguage();
   const [form, setForm] = useState({
-    first_name: initialUser.first_name  ?? '',
-    last_name:  initialUser.last_name   ?? '',
-    phone:      initialUser.phone       ?? '',
+    full_name:  initialUser.full_name ?? '',
     district:   initialUser.district    ?? '',
     address:    initialUser.address     ?? '',
   });
@@ -983,19 +994,18 @@ function ProfileTab({ user: initialUser }) {
     e.preventDefault();
     setSaving(true); setError(''); setSuccess(false);
     try {
-      const { data } = await api.patch('/auth/me/', form);
-      setLocalUser(prev => ({ ...prev, ...data }));
+      const photo = e.currentTarget.elements.profile_photo.files[0];
+      await updateProfile(form, photo);
       setSuccess(true);
       setEditing(false);
     } catch (err) {
-      const d = err.response?.data;
-      setError(typeof d === 'object' ? Object.values(d).flat().join(' ') : 'अपडेट गर्न सकिएन।');
+      setError(t(errorKey(err)));
     } finally {
       setSaving(false);
     }
   };
 
-  const displayName = [localUser.first_name, localUser.last_name].filter(Boolean).join(' ') || localUser.username;
+  const displayName = localUser.full_name || localUser.username;
 
   return (
     <div className="flex flex-col gap-4 max-w-lg">
@@ -1066,19 +1076,17 @@ function ProfileTab({ user: initialUser }) {
         <div className="bg-white rounded-2xl border border-gray-100 shadow-sm p-5">
           <h3 className="font-bold text-gray-800 mb-4">प्रोफाइल अपडेट गर्नुस्</h3>
           <form onSubmit={handleSave} className="flex flex-col gap-3">
-            <div className="grid grid-cols-2 gap-3">
-              <div>
-                <label className="block text-xs font-medium text-gray-600 mb-1">पहिलो नाम</label>
-                <input value={form.first_name} onChange={e => set('first_name', e.target.value)} placeholder="पहिलो नाम" className={INPUT} />
-              </div>
-              <div>
-                <label className="block text-xs font-medium text-gray-600 mb-1">थर</label>
-                <input value={form.last_name} onChange={e => set('last_name', e.target.value)} placeholder="थर" className={INPUT} />
-              </div>
+            <div>
+              <label className="block text-xs font-medium text-gray-600 mb-1">{t('admin.full_name')}</label>
+              <input value={form.full_name} onChange={e => set('full_name', e.target.value)} className={INPUT} />
             </div>
             <div>
-              <label className="block text-xs font-medium text-gray-600 mb-1">फोन नम्बर</label>
-              <input value={form.phone} onChange={e => set('phone', e.target.value)} placeholder="९८xxxxxxxx" className={INPUT} />
+              <label className="block text-xs font-medium text-gray-600 mb-1">{t('prof.phone')}</label>
+              <input value={localUser.phone ?? ''} readOnly className={INPUT} />
+            </div>
+            <div>
+              <label className="block text-xs font-medium text-gray-600 mb-1">{t('reg.profile_photo')}</label>
+              <input name="profile_photo" type="file" accept="image/jpeg,image/png,image/webp" className={INPUT} />
             </div>
             <div>
               <label className="block text-xs font-medium text-gray-600 mb-1">जिल्ला</label>
@@ -1138,10 +1146,10 @@ export default function DashboardPage() {
   const [loadingListings, setLoadingListings] = useState(true);
   const [loadingOrders,   setLoadingOrders]   = useState(true);
 
+  const role = user?.role;
   useEffect(() => {
     if (authLoading) return;
-    if (!user) { navigate('/login'); return; }
-    if (user.role !== 'FARMER') return;
+    if (role !== 'FARMER') return;
 
     const controller = new AbortController();
     api.get('/crops/', { signal: controller.signal })
@@ -1155,7 +1163,7 @@ export default function DashboardPage() {
       .catch(() => {})
       .finally(() => setLoadingOrders(false));
     return () => controller.abort();
-  }, [user, authLoading, navigate]);
+  }, [role, authLoading, user?.id]);
 
   if (authLoading) {
     return (
@@ -1194,7 +1202,7 @@ export default function DashboardPage() {
         <div className="max-w-screen-xl mx-auto px-4 md:px-8 pt-6 pb-5">
           <h1 className="text-xl font-bold">{t('dash.farmer_title')}</h1>
           <p className="text-green-200 text-sm mt-0.5">
-            {t('dash.hello')}, {user.first_name || user.username}
+            {t('dash.hello')}, {user.full_name || user.username}
           </p>
         </div>
       </div>

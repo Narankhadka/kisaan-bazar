@@ -45,11 +45,11 @@ function PaymentResult({ data }) {
     started.current = true;
     api.post('/orders/verify-payment/', { data })
       .then(response => setResult(response.data || {}))
-      .catch(err => setFailure(err.response?.data?.detail || ''));
+      .catch(() => setFailure(true));
   }, [data]);
 
   const verifying = data && !result && failure === null;
-  const error = !data ? t('pay.no_data') : failure === '' ? t('pay.verify_failed') : failure;
+  const error = !data ? t('pay.no_data') : failure ? t('pay.verify_failed') : '';
   if (verifying) {
     return (
       <div className="min-h-screen bg-gray-50 flex flex-col items-center justify-center gap-4 px-4">

@@ -1,3 +1,4 @@
+import { errorKey } from '../api/feedback';
 import { useState, useEffect } from 'react';
 import { Link, useNavigate } from 'react-router-dom';
 import api from '../api/axios';
@@ -431,14 +432,14 @@ function MyOrdersTab({ orders, setOrders, loading }) {
                   ) : null;
                 })()}
 
-                {/* ACCEPTED — show contact info prominently */}
-                {o.status === 'ACCEPTED' && o.farmer_phone && (
+                {/* Show only contacts shared by the order API */}
+                {['ACCEPTED', 'COMPLETED'].includes(o.status) && o.farmer_phone && (
                   <div
                     className="flex items-center justify-between rounded-xl px-3 py-2.5 mb-2"
                     style={{ backgroundColor: '#f0fdf4', border: '1px solid #bbf7d0' }}
                   >
                     <div>
-                      <div className="text-xs text-green-600 font-medium mb-0.5">{t('dash.farmer_accepted')}</div>
+                      <div className="text-xs text-green-600 font-medium mb-0.5">{o.farmer_name}</div>
                       <div className="text-sm font-bold text-green-800"><PhoneIcon /> {o.farmer_phone}</div>
                     </div>
                     <a
@@ -611,12 +612,11 @@ function SavedTab({ onOrderClick }) {
 // Tab 4: Profile
 // ═══════════════════════════════════════════════════════════════════════════
 function ProfileTab({ user: initialUser }) {
-  const [localUser, setLocalUser] = useState(initialUser);
+  const { user: localUser, updateProfile, logout } = useAuth();
   const [editing,   setEditing]   = useState(false);
   const { t } = useLanguage();
   const [form, setForm] = useState({
     full_name:     initialUser.full_name     ?? '',
-    phone:         initialUser.phone         ?? '',
     district:      initialUser.district      ?? '',
     municipality:  initialUser.municipality  ?? '',
     business_type: initialUser.business_type ?? '',
@@ -629,7 +629,6 @@ function ProfileTab({ user: initialUser }) {
   const [pwForm, setPwForm] = useState({ current_password: '', new_password: '', confirm_password: '' });
   const [pwSaving, setPwSaving] = useState(false);
   const [pwError,  setPwError]  = useState('');
-  const [pwOk,     setPwOk]     = useState(false);
 
   const set    = (k, v) => setForm(f => ({ ...f, [k]: v }));
   const setPw  = (k, v) => setPwForm(f => ({ ...f, [k]: v }));
@@ -638,13 +637,12 @@ function ProfileTab({ user: initialUser }) {
     e.preventDefault();
     setSaving(true); setProfileError(''); setProfileOk(false);
     try {
-      const { data } = await api.patch('/auth/me/', form);
-      setLocalUser(prev => ({ ...prev, ...data }));
+      const photo = e.currentTarget.elements.profile_photo.files[0];
+      await updateProfile(form, photo);
       setProfileOk(true);
       setEditing(false);
     } catch (err) {
-      const d = err.response?.data;
-      setProfileError(typeof d === 'object' ? Object.values(d).flat().join(' ') : 'अपडेट गर्न सकिएन।');
+      setProfileError(t(errorKey(err)));
     } finally {
       setSaving(false);
     }
@@ -652,14 +650,12 @@ function ProfileTab({ user: initialUser }) {
 
   const handleChangePassword = async (e) => {
     e.preventDefault();
-    setPwSaving(true); setPwError(''); setPwOk(false);
+    setPwSaving(true); setPwError('');
     try {
       await api.post('/auth/change-password/', pwForm);
-      setPwOk(true);
-      setPwForm({ current_password: '', new_password: '', confirm_password: '' });
+      logout('auth.password_done');
     } catch (err) {
-      const d = err.response?.data;
-      setPwError(typeof d === 'object' ? Object.values(d).flat().join(' ') : 'पासवर्ड परिवर्तन गर्न सकिएन।');
+      setPwError(t(errorKey(err)));
     } finally {
       setPwSaving(false);
     }
@@ -740,8 +736,12 @@ function ProfileTab({ user: initialUser }) {
               <input value={form.full_name} onChange={e => set('full_name', e.target.value)} placeholder="पूरा नाम" className={INPUT} />
             </div>
             <div>
-              <label className="block text-xs font-medium text-gray-600 mb-1">फोन नम्बर</label>
-              <input value={form.phone} onChange={e => set('phone', e.target.value)} placeholder="९८xxxxxxxx" className={INPUT} />
+              <label className="block text-xs font-medium text-gray-600 mb-1">{t('prof.phone')}</label>
+              <input value={localUser.phone ?? ''} readOnly className={INPUT} />
+            </div>
+            <div>
+              <label className="block text-xs font-medium text-gray-600 mb-1">{t('reg.profile_photo')}</label>
+              <input name="profile_photo" type="file" accept="image/jpeg,image/png,image/webp" className={INPUT} />
             </div>
             <div>
               <label className="block text-xs font-medium text-gray-600 mb-1">जिल्ला</label>
@@ -792,7 +792,6 @@ function ProfileTab({ user: initialUser }) {
             </div>
           ))}
           {pwError && <div className="bg-red-50 border border-red-200 rounded-xl px-4 py-2 text-red-600 text-sm">{pwError}</div>}
-          {pwOk    && <div className="bg-green-50 border border-green-200 rounded-xl px-4 py-2 text-green-700 text-sm">✓ पासवर्ड सफलतापूर्वक परिवर्तन भयो।</div>}
           <button type="submit" disabled={pwSaving} className="w-full py-3 rounded-xl font-bold text-sm disabled:opacity-50 hover:opacity-90 transition-opacity" style={{ backgroundColor: GREEN, color: 'white' }}>
             {pwSaving ? 'परिवर्तन गर्दैछ...' : 'पासवर्ड परिवर्तन गर्नुस्'}
           </button>
@@ -820,8 +819,7 @@ function QuickOrderModal({ listing, onClose, onOrdered }) {
       onOrdered(data);
       onClose();
     } catch (err) {
-      const d = err.response?.data;
-      setError(typeof d === 'object' ? Object.values(d).flat().join(' ') : 'अर्डर गर्न सकिएन।');
+      setError(t(errorKey(err)));
     } finally {
       setSaving(false);
     }
@@ -884,10 +882,10 @@ export default function BuyerDashboardPage() {
   const [loadingOrders, setLoadingOrders] = useState(true);
   const [orderListing, setOrderListing] = useState(null); // for quick order modal
 
+  const role = user?.role;
   useEffect(() => {
     if (authLoading) return;
-    if (!user) { navigate('/login'); return; }
-    if (user.role !== 'BUYER') return;
+    if (role !== 'BUYER') return;
 
     const controller = new AbortController();
     api.get('/orders/my/', { signal: controller.signal })
@@ -895,7 +893,7 @@ export default function BuyerDashboardPage() {
       .catch(() => {})
       .finally(() => setLoadingOrders(false));
     return () => controller.abort();
-  }, [user, authLoading, navigate]);
+  }, [role, authLoading, user?.id]);
 
   if (authLoading) {
     return (

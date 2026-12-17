@@ -75,7 +75,7 @@ export default function ListingCard({ listing, onOrder }) {
         <div className="flex items-start justify-between">
           <div>
             <div className="font-semibold text-gray-800">{cropName}</div>
-            <div className="text-xs text-gray-400">{listing.district}</div>
+            <div className="text-xs text-gray-400">{listing.district}{listing.farmer_name && ' · ' + listing.farmer_name}</div>
           </div>
           <div className="text-right">
             <div className="font-bold text-base" style={{ color: '#1a6b2e' }}>

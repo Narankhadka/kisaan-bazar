@@ -1,3 +1,5 @@
+import { useLanguage } from '../context/LanguageContext';
+import { errorKey } from '../api/feedback';
 import { useState, useEffect } from 'react';
 import { useNavigate } from 'react-router-dom';
 import api from '../api/axios';
@@ -8,6 +10,7 @@ import { stripHtml } from '../utils/searchUtils';
 const INPUT = 'w-full border border-gray-300 rounded-xl px-4 py-3 text-sm focus:outline-none focus:border-green-600 focus:ring-2 focus:ring-green-100 transition-colors';
 
 export default function NewListingPage() {
+  const { t } = useLanguage();
   const { user } = useAuth();
   const navigate = useNavigate();
   const [crops, setCrops]           = useState([]);
@@ -24,7 +27,7 @@ export default function NewListingPage() {
     api.get('/crops/', { signal: controller.signal })
       .then(({ data }) => setCrops(data.results || []))
       .catch(() => {
-        if (!controller.signal.aborted) setError('बालीको सूची लोड हुन सकेन। पुनः प्रयास गर्नुस्।');
+        if (!controller.signal.aborted) setError('request.load_failed');
       });
     return () => controller.abort();
   }, [user, navigate]);
@@ -39,8 +42,7 @@ export default function NewListingPage() {
       await api.post('/listings/', form);
       navigate('/profile');
     } catch (err) {
-      const d = err.response?.data;
-      setError(typeof d === 'object' ? Object.values(d).flat().join(' ') : 'बाली थप्न सकिएन। पुनः प्रयास गर्नुस्।');
+      setError(errorKey(err));
     } finally {
       setSubmitting(false);
     }
@@ -139,7 +141,7 @@ export default function NewListingPage() {
 
         {error && (
           <div className="bg-red-50 border border-red-200 rounded-xl px-4 py-2.5 text-red-600 text-sm">
-            {error}
+            {t(error)}
           </div>
         )}
 

@@ -111,8 +111,8 @@ function Layout({ children }) {
   );
 }
 
-function ProtectedRoute({ children, role = null }) {
-  const { user, loading } = useAuth();
+function ProtectedRoute({ children, role = null, allowRecovery = false }) {
+  const { user, loading, recovery } = useAuth();
 
   if (loading) {
     return (
@@ -122,6 +122,7 @@ function ProtectedRoute({ children, role = null }) {
     );
   }
 
+  if (allowRecovery && recovery) return children;
   if (!user) return <Navigate to="/login" replace />;
 
   if (role && user.role !== role) {
@@ -152,7 +153,7 @@ export default function App() {
               <Route path="/login"    element={<LoginPage />} />
               <Route path="/register" element={<RegisterPage />} />
               <Route path="/verify-phone" element={
-                <ProtectedRoute><VerifyPhonePage /></ProtectedRoute>
+                <ProtectedRoute allowRecovery><VerifyPhonePage /></ProtectedRoute>
               } />
               <Route path="/payment/success" element={<PaymentSuccessPage />} />
               <Route path="/payment/failure" element={<PaymentFailurePage />} />
