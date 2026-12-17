@@ -1,3 +1,4 @@
+import { displayNumber, displayTotal } from '../utils/orders';
 import { errorKey } from '../api/feedback';
 import { useState, useEffect, useMemo } from 'react';
 import api from '../api/axios';
@@ -49,7 +50,7 @@ function StatCard({ icon, label, value, accent }) {
 
 // ── Status Badge ──────────────────────────────────────────────────────────────
 
-function StatusBadge({ value }) {
+function StatusBadge({ value, status = value }) {
   const CFG = {
     PENDING:   { bg: '#fef3c7', color: '#92400e' },
     ACCEPTED:  { bg: '#d1fae5', color: '#065f46' },
@@ -61,7 +62,7 @@ function StatusBadge({ value }) {
     MANUAL:    { bg: '#ede9fe', color: '#5b21b6' },
     KALIMATI:  { bg: '#d1fae5', color: '#065f46' },
   };
-  const s = CFG[value] || { bg: '#f3f4f6', color: '#6b7280' };
+  const s = CFG[status] || { bg: '#f3f4f6', color: '#6b7280' };
   return (
     <span className="inline-block px-2 py-0.5 rounded-full text-xs font-medium" style={{ backgroundColor: s.bg, color: s.color }}>
       {value}
@@ -515,9 +516,9 @@ function ListingsTab({ t }) {
             </td>
             <td className="px-4 py-3 text-gray-700">{l.farmer_name}</td>
             <td className="px-4 py-3 text-gray-600">{l.district}</td>
-            <td className="px-4 py-3 text-gray-600">{parseFloat(l.quantity_kg).toFixed(0)} kg</td>
+            <td className="px-4 py-3 text-gray-600">{displayNumber(l.quantity_kg)} kg</td>
             <td className="px-4 py-3 font-medium" style={{ color: GREEN }}>
-              {t('currency')}{parseFloat(l.asking_price).toFixed(0)}
+              {t('currency')}{displayNumber(l.asking_price)}
             </td>
             <td className="px-4 py-3">
               <StatusBadge value={l.is_active ? 'ACTIVE' : 'INACTIVE'} />
@@ -563,7 +564,7 @@ function OrdersTab({ t }) {
       </div>
       {failed && <RequestError />}
       <Table
-        headers={[t('admin.crop'), t('admin.buyer_name'), t('admin.farmer_name'), t('admin.qty'), t('admin.price'), t('admin.status'), t('admin.date')]}
+        headers={[t('admin.crop'), t('admin.buyer_name'), t('admin.farmer_name'), t('admin.qty'), t('order.total'), t('admin.status'), t('admin.date')]}
         empty={orders.length === 0 && !loading && !failed ? t('admin.no_data') : null}
       >
         {orders.map(o => (
@@ -573,11 +574,11 @@ function OrdersTab({ t }) {
             </td>
             <td className="px-4 py-3 text-gray-700">{o.buyer_name}</td>
             <td className="px-4 py-3 text-gray-700">{o.farmer_name}</td>
-            <td className="px-4 py-3 text-gray-600">{parseFloat(o.quantity_kg).toFixed(0)} kg</td>
+            <td className="px-4 py-3 text-gray-600">{displayNumber(o.quantity_kg)} kg</td>
             <td className="px-4 py-3 font-medium" style={{ color: GREEN }}>
-              {t('currency')}{parseFloat(o.asking_price || 0).toFixed(0)}
+              {displayTotal(o, t)}
             </td>
-            <td className="px-4 py-3"><StatusBadge value={o.status} /></td>
+            <td className="px-4 py-3"><StatusBadge value={o.is_active ? t('status.' + o.status) : t('order.cancelled')} status={o.is_active ? o.status : 'CANCELLED'} /></td>
             <td className="px-4 py-3 text-gray-500 text-xs">
               {new Date(o.created_at).toLocaleDateString()}
             </td>

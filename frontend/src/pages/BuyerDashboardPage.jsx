@@ -1,3 +1,4 @@
+import { canOrder, canPay, displayNumber, displayTotal, orderTotal } from '../utils/orders';
 import { errorKey } from '../api/feedback';
 import { useState, useEffect } from 'react';
 import { Link, useNavigate } from 'react-router-dom';
@@ -218,6 +219,7 @@ function OverviewTab({ orders, loadingOrders }) {
                   <th className="px-4 py-2.5 font-medium">{t('dash.crop_col')}</th>
                   <th className="px-4 py-2.5 font-medium">{t('dash.farmer_col')}</th>
                   <th className="px-4 py-2.5 font-medium">{t('dash.qty_col')}</th>
+                  <th className="px-4 py-2.5 font-medium">{t('order.total')}</th>
                   <th className="px-4 py-2.5 font-medium">{t('dash.status_col')}</th>
                   <th className="px-4 py-2.5 font-medium">{t('dash.date_col')}</th>
                 </tr>
@@ -234,10 +236,11 @@ function OverviewTab({ orders, loadingOrders }) {
                         {o.farmer_name ?? '—'}
                         {o.farmer_district && <span className="text-gray-400 text-xs ml-1">({o.farmer_district})</span>}
                       </td>
-                      <td className="px-4 py-3 text-gray-600">{parseFloat(o.quantity_kg).toFixed(0)} kg</td>
+                      <td className="px-4 py-3 text-gray-600">{displayNumber(o.quantity_kg)} kg</td>
+                      <td className="px-4 py-3 text-gray-600">{displayTotal(o, t)}</td>
                       <td className="px-4 py-3">
                         <span className="px-2.5 py-0.5 rounded-full text-xs font-bold" style={{ backgroundColor: s.bg, color: s.color }}>
-                          {t(s.key)}
+                          {t(o.is_active ? s.key : 'order.cancelled')}
                         </span>
                       </td>
                       <td className="px-4 py-3 text-gray-400 text-xs">{new Date(o.created_at).toLocaleDateString('ne-NP')}</td>
@@ -328,18 +331,44 @@ function MyOrdersTab({ orders, setOrders, loading }) {
 
   const filtered = filter === 'all' ? orders : orders.filter(o => o.status === filter);
 
-  const handleCancel = async (id) => {
-    await api.delete(`/orders/${id}/`);
-    setOrders(prev => prev.filter(o => o.id !== id));
-    setConfirm(null);
+  const [orderError, setOrderError] = useState('');
+  const [cancelling, setCancelling] = useState(false);
+
+  const handleFailure = async err => {
+    const status = err.response?.status;
+    setOrderError(status === 404 ? 'order.changed' : errorKey(err));
+    if (status !== 400 && status !== 404) return;
+    try {
+      const { data } = await api.get('/orders/my/');
+      setOrders(data.results);
+    } catch {
+      setOrderError('request.load_failed');
+    }
   };
 
-  const handlePay = async (orderId) => {
-    setPaying(orderId);
+  const handleCancel = async id => {
+    setConfirm(null);
+    setCancelling(true);
+    setOrderError('');
     try {
-      const { data } = await api.post(`/orders/${orderId}/initiate-payment/`);
+      await api.delete(`/orders/${id}/`);
+      setOrders(prev => prev.filter(o => o.id !== id));
+    } catch (err) {
+      await handleFailure(err);
+    } finally {
+      setCancelling(false);
+    }
+  };
+
+  const handlePay = async order => {
+    if (!canPay(order) || paying !== null) return;
+    setPaying(order.id);
+    setOrderError('');
+    try {
+      const { data } = await api.post(`/orders/${order.id}/initiate-payment/`);
       submitEsewaForm(data);
-    } catch {
+    } catch (err) {
+      await handleFailure(err);
       setPaying(null);
     }
   };
@@ -347,6 +376,7 @@ function MyOrdersTab({ orders, setOrders, loading }) {
   return (
     <div>
       <h2 className="font-semibold text-gray-800 mb-4">{t('dash.my_orders')}</h2>
+      {orderError && <p role="alert" className="text-sm text-red-600 mb-3">{t(orderError)}</p>}
 
       <div className="flex gap-2 overflow-x-auto scrollbar-hide pb-1 mb-4">
         {filterKeys.map(f => (
@@ -380,9 +410,7 @@ function MyOrdersTab({ orders, setOrders, loading }) {
         <div className="flex flex-col gap-3">
           {filtered.map(o => {
             const s = STATUS_CFG[o.status] ?? STATUS_CFG.PENDING;
-            const totalValue = o.asking_price
-              ? (parseFloat(o.quantity_kg) * parseFloat(o.asking_price)).toFixed(0)
-              : null;
+            const totalValue = orderTotal(o);
             return (
               <div key={o.id} className="bg-white rounded-2xl border border-gray-100 shadow-sm p-4">
                 <div className="flex items-start justify-between mb-2">
@@ -399,15 +427,13 @@ function MyOrdersTab({ orders, setOrders, loading }) {
                     className="text-xs font-bold px-2.5 py-1 rounded-full flex-shrink-0 ml-2"
                     style={{ backgroundColor: s.bg, color: s.color }}
                   >
-                    {t(s.key)}
+                    {t(o.is_active ? s.key : 'order.cancelled')}
                   </span>
                 </div>
 
                 <div className="flex items-center gap-4 text-sm text-gray-600 mb-2">
-                  <span>{parseFloat(o.quantity_kg).toFixed(0)} kg</span>
-                  {totalValue && (
-                    <span className="font-medium" style={{ color: GREEN }}>≈ {t('currency')}{totalValue}</span>
-                  )}
+                  <span>{displayNumber(o.quantity_kg)} kg</span>
+                  <span className="font-medium" style={{ color: GREEN }}>{displayTotal(o, t)}</span>
                   <span className="text-gray-400 text-xs ml-auto">
                     {new Date(o.created_at).toLocaleDateString('ne-NP')}
                   </span>
@@ -433,7 +459,7 @@ function MyOrdersTab({ orders, setOrders, loading }) {
                 })()}
 
                 {/* Show only contacts shared by the order API */}
-                {['ACCEPTED', 'COMPLETED'].includes(o.status) && o.farmer_phone && (
+                {o.is_active && ['ACCEPTED', 'COMPLETED'].includes(o.status) && o.farmer_phone && (
                   <div
                     className="flex items-center justify-between rounded-xl px-3 py-2.5 mb-2"
                     style={{ backgroundColor: '#f0fdf4', border: '1px solid #bbf7d0' }}
@@ -452,11 +478,10 @@ function MyOrdersTab({ orders, setOrders, loading }) {
                   </div>
                 )}
 
-                {/* ACCEPTED + UNPAID — eSewa pay button */}
-                {o.status === 'ACCEPTED' && (!o.payment_status || o.payment_status === 'UNPAID') && totalValue && (
+                {canPay(o) && (
                   <button
-                    onClick={() => handlePay(o.id)}
-                    disabled={paying === o.id}
+                    onClick={() => handlePay(o)}
+                    disabled={paying !== null}
                     className="w-full mt-1 py-2.5 rounded-xl text-white text-xs font-bold disabled:opacity-60 hover:opacity-90 transition-opacity flex items-center justify-center gap-2"
                     style={{ backgroundColor: '#60BB46' }}
                   >
@@ -467,22 +492,10 @@ function MyOrdersTab({ orders, setOrders, loading }) {
                   </button>
                 )}
 
-                {/* ACCEPTED + PAID — paid badge */}
-                {o.status === 'ACCEPTED' && o.payment_status === 'PAID' && (() => {
-                  const ps = PAYMENT_STATUS_CFG.PAID;
-                  return (
-                    <div
-                      className="w-full mt-1 py-2.5 rounded-xl text-center text-xs font-bold"
-                      style={{ backgroundColor: ps.bg, color: ps.color }}
-                    >
-                      {t(ps.key)}
-                    </div>
-                  );
-                })()}
-
                 {/* PENDING — cancel button */}
-                {o.status === 'PENDING' && (
+                {o.is_active && o.status === 'PENDING' && (
                   <button
+                    disabled={cancelling}
                     onClick={() => setConfirm({ id: o.id })}
                     className="w-full mt-1 py-2 rounded-xl border border-red-200 text-red-500 text-xs font-medium hover:bg-red-50 transition-colors"
                   >
@@ -574,22 +587,23 @@ function SavedTab({ onOrderClick }) {
                   </div>
                   <div className="text-right">
                     <div className="font-bold text-base" style={{ color: GREEN }}>
-                      {t('currency')}{parseFloat(listing.asking_price).toFixed(0)}
+                      {t('currency')}{displayNumber(listing.asking_price)}
                     </div>
                     <div className="text-xs text-gray-400">{t('dash.per_kg')}</div>
                   </div>
                 </div>
                 <div className="text-xs text-gray-500 mb-3">
-                  {parseFloat(listing.quantity_kg).toFixed(0)} {t('dash.kg_available')}
+                  {displayNumber(listing.quantity_kg)} {t('dash.kg_available')}
                   {listing.farmer_name && <span className="ml-2">· {listing.farmer_name}</span>}
                 </div>
                 <div className="flex gap-2">
                   <button
+                    disabled={!canOrder(listing)}
                     onClick={() => onOrderClick(listing)}
                     className="flex-1 py-2 rounded-xl text-white text-xs font-bold hover:opacity-90 transition-opacity"
                     style={{ backgroundColor: ORANGE }}
                   >
-                    {t('dash.order_btn')}
+                    {t(canOrder(listing) ? 'dash.order_btn' : 'stock.unavailable')}
                   </button>
                   <button
                     onClick={() => handleUnsave(listing.id)}
@@ -832,7 +846,7 @@ function QuickOrderModal({ listing, onClose, onOrdered }) {
         <div>
           <div className="font-bold text-gray-800">{listing.crop?.name_nepali}</div>
           <div className="text-sm font-medium" style={{ color: GREEN }}>
-            {t('currency')}{parseFloat(listing.asking_price).toFixed(0)}/kg
+            {t('currency')}{displayNumber(listing.asking_price)}/kg
           </div>
           <div className="text-xs text-gray-500"><LocationIcon /> {listing.district} · {listing.farmer_name}</div>
         </div>
@@ -841,7 +855,7 @@ function QuickOrderModal({ listing, onClose, onOrdered }) {
         <div>
           <label className="block text-sm font-medium text-gray-700 mb-1.5">{t('dash.qty_label')}</label>
           <input
-            required type="number" min="1"
+            required type="number" min="0.01" step="0.01" max={listing.quantity_kg}
             value={form.quantity_kg} onChange={e => set('quantity_kg', e.target.value)}
             placeholder="कति kg चाहिन्छ?" className={INPUT}
           />

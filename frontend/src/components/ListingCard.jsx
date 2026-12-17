@@ -1,3 +1,4 @@
+import { canOrder, displayNumber } from '../utils/orders';
 import { useState } from 'react';
 import { useNavigate, useLocation } from 'react-router-dom';
 import api from '../api/axios';
@@ -79,22 +80,25 @@ export default function ListingCard({ listing, onOrder }) {
           </div>
           <div className="text-right">
             <div className="font-bold text-base" style={{ color: '#1a6b2e' }}>
-              {t('currency')}{parseFloat(listing.asking_price).toFixed(0)}
+              {t('currency')}{displayNumber(listing.asking_price)}
             </div>
             <div className="text-xs text-gray-400">{t('listing.per')} {listing.crop?.unit || 'kg'}</div>
           </div>
         </div>
         <div className="mt-2 flex items-center justify-between">
           <span className="text-xs text-gray-500">
-            {parseFloat(listing.quantity_kg).toFixed(0)} {t('listing.available')}
+            {displayNumber(listing.quantity_kg)} {t('listing.available')}
           </span>
-          <button
-            onClick={handleOrder}
-            className="text-xs px-4 py-2 rounded-full text-white font-medium cursor-pointer hover:opacity-85 active:opacity-70 transition-opacity"
-            style={{ backgroundColor: '#f97316', minHeight: '36px' }}
-          >
-            {t('listing.order')}
-          </button>
+          {(!user || user.role === 'BUYER') && (
+            <button
+              disabled={!canOrder(listing)}
+              onClick={handleOrder}
+              className="text-xs px-4 py-2 rounded-full text-white font-medium cursor-pointer hover:opacity-85 active:opacity-70 transition-opacity"
+              style={{ backgroundColor: '#f97316', minHeight: '36px' }}
+            >
+              {t(canOrder(listing) ? 'listing.order' : 'stock.unavailable')}
+            </button>
+          )}
         </div>
         {listing.description && (
           <p className="text-xs text-gray-500 mt-2 line-clamp-2">{listing.description}</p>

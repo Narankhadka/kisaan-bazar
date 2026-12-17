@@ -89,7 +89,7 @@ export default function NewListingPage() {
           <div>
             <label className="block text-sm font-medium text-gray-700 mb-1.5">परिमाण (kg) *</label>
             <input
-              required type="number" min="1"
+              required type="number" min="0.01" step="0.01" max="999999.99"
               value={form.quantity_kg}
               onChange={e => set('quantity_kg', e.target.value)}
               placeholder="जस्तै: 100"
@@ -99,7 +99,7 @@ export default function NewListingPage() {
           <div>
             <label className="block text-sm font-medium text-gray-700 mb-1.5">मूल्य (रु./kg) *</label>
             <input
-              required type="number" min="1"
+              required type="number" min="0.01" step="0.01" max="999999.99"
               value={form.asking_price}
               onChange={e => set('asking_price', e.target.value)}
               placeholder="जस्तै: 45"

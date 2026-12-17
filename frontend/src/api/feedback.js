@@ -1,5 +1,8 @@
 // Only translate known fields and statuses. Never render raw server output.
 const fields = {
+  inventory_version: 'stock.stale', quantity_kg: 'stock.quantity',
+  is_available: 'stock.restock', asking_price: 'stock.price',
+  listing: 'stock.unavailable', crop_id: 'stock.crop', status: 'order.changed',
   current_password: 'auth.wrong_password', confirm_password: 'reg.err_confirm',
   new_password: 'auth.password_rules', password: 'auth.password_rules',
   district: 'reg.err_district', full_name: 'auth.name', email: 'reg.err_email_invalid',
@@ -11,6 +14,12 @@ const fields = {
 export function errorKey(err) {
   const { status, data } = err.response || {};
   if (status === 400 && data && typeof data === 'object') {
+    if (data.detail === 'Order must be ACCEPTED before payment.' ||
+        data.detail === 'Order is already paid.') return 'order.changed';
+    if (data.detail === 'Historical price is unknown. Request a new order.' ||
+        data.detail === 'Order amount is unknown. Payment cannot be initiated.') return 'order.unknown';
+    if (data.quantity_kg === 'Invalid quantity or insufficient stock.') return 'stock.insufficient';
+    if (data.quantity_kg === 'Order total must be at least 0.01.') return 'order.minimum';
     const key = Object.keys(fields).find(field => Object.hasOwn(data, field));
     if (key) return fields[key];
   }

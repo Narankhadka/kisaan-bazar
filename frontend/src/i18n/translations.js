@@ -1,4 +1,19 @@
 const ne = {
+  'stock.insufficient': 'यो अर्डरका लागि पर्याप्त मौज्दात उपलब्ध छैन।',
+  'stock.stale': 'मौज्दात परिवर्तन भएको छ। पछिल्लो विवरण हेरेर मात्र फेरि सुरक्षित गर्नुस्।',
+  'stock.reload': 'पछिल्लो विवरण ल्याउनुस्',
+  'stock.review': 'पछिल्लो विवरण आयो। परिमाण जाँचेर आवश्यक परिवर्तन फेरि गर्नुस्।',
+  'stock.quantity': 'उपलब्ध मौज्दातभित्र पर्ने, शून्यभन्दा बढी र बढीमा दुई दशमलव स्थान भएको परिमाण राख्नुस्।',
+  'stock.restock': 'बाली उपलब्ध गराउन पहिले मौज्दात थप्नुस्।',
+  'stock.price': 'शून्यभन्दा बढी र बढीमा दुई दशमलव स्थान भएको मूल्य राख्नुस्।',
+  'stock.unavailable': 'यो बाली अहिले अर्डर गर्न उपलब्ध छैन।',
+  'stock.crop': 'मान्य बाली छान्नुस्। अर्डर भइसकेपछि बाली परिवर्तन गर्न मिल्दैन।',
+  'order.unknown': 'पुरानो मूल्य उपलब्ध छैन',
+  'order.minimum': 'अर्डरको कुल रकम कम्तीमा रु.०.०१ हुनुपर्छ।',
+  'order.changed': 'अब यो अर्डरमा यस्तो परिवर्तन गर्न मिल्दैन।',
+  'order.refresh_failed': 'अर्डर परिवर्तन भयो। पछिल्लो अर्डर र मौज्दात हेर्न पृष्ठ फेरि खोल्नुस्।',
+  'order.total': 'जम्मा',
+  'order.cancelled': 'रद्द गरिएको',
   // ── App ─────────────────────────────────────────────
   'app.name':       'किसान बजार',
   'app.tagline':    'किसान र बजार एकै ठाउँमा',
@@ -594,6 +609,21 @@ const ne = {
 };
 
 const en = {
+  'stock.insufficient': 'Not enough available stock for this order.',
+  'stock.stale': 'Stock changed. Load the latest listing and review it before saving again.',
+  'stock.reload': 'Load latest listing',
+  'stock.review': 'Latest listing loaded. Review the quantity and enter any changes again.',
+  'stock.quantity': 'Enter a positive quantity with up to two decimal places, within the available stock.',
+  'stock.restock': 'Add stock before making this listing available.',
+  'stock.price': 'Enter a positive price with up to two decimal places.',
+  'stock.unavailable': 'This listing is unavailable for orders.',
+  'stock.crop': 'Choose a valid crop. Listings with orders must keep their original crop.',
+  'order.unknown': 'Historical price unavailable',
+  'order.minimum': 'The order must total at least Rs.0.01.',
+  'order.changed': 'This order can no longer be updated that way.',
+  'order.refresh_failed': 'Order updated. Reload to see the latest orders and stock.',
+  'order.total': 'Total',
+  'order.cancelled': 'Cancelled',
   // ── App ─────────────────────────────────────────────
   'app.name':       'KisanBazar',
   'app.tagline':    'Farmers & Market in One Place',
