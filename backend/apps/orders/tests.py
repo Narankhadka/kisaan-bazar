@@ -296,3 +296,41 @@ class PaymentVerifyTest(TestCase):
     def test_verify_payment_requires_auth(self):
         resp = self.client.post(reverse("order-verify-payment"), {"data": "abc"}, format="json")
         self.assertIn(resp.status_code, (status.HTTP_401_UNAUTHORIZED, status.HTTP_403_FORBIDDEN))
+
+    @patch("apps.orders.views.requests.get")
+    def test_other_buyer_cannot_change_payment_status(self, get):
+        self.client.force_authenticate(user=_make_user("another", "BUYER"))
+        response = self.client.post(
+            reverse("order-verify-payment"), {"data": self._build_data()}, format="json",
+        )
+        self.assertEqual(response.status_code, 404)
+        get.assert_not_called()
+        self.order.refresh_from_db()
+        self.assertEqual(self.order.payment_status, Order.PaymentStatus.UNPAID)
+
+    @patch("apps.orders.views.requests.get")
+    def test_callback_requires_known_matching_order_amount(self, get):
+        self.client.force_authenticate(user=self.buyer)
+        for amount in ("1.00", "450.00"):
+            if amount == "450.00":
+                Order.objects.filter(pk=self.order.pk).update(unit_price=None, total_amount=None)
+            response = self.client.post(
+                reverse("order-verify-payment"), {"data": self._build_data(total_amount=amount)}, format="json",
+            )
+            self.assertEqual(response.status_code, 400)
+        get.assert_not_called()
+        self.order.refresh_from_db()
+        self.assertIsNone(self.order.amount_paid)
+
+    @patch("apps.orders.views.requests.get")
+    def test_incomplete_callback_does_not_downgrade_paid_order(self, get):
+        self.order.payment_status = Order.PaymentStatus.PAID
+        self.order.save(update_fields=["payment_status"])
+        get.return_value.json.return_value = {"status": "PENDING"}
+        self.client.force_authenticate(user=self.buyer)
+        response = self.client.post(
+            reverse("order-verify-payment"), {"data": self._build_data()}, format="json",
+        )
+        self.assertEqual(response.status_code, 402)
+        self.order.refresh_from_db()
+        self.assertEqual(self.order.payment_status, Order.PaymentStatus.PAID)

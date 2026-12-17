@@ -1,3 +1,4 @@
+from django.db import transaction
 from rest_framework import generics, permissions, status
 from rest_framework.response import Response
 from rest_framework.views import APIView
@@ -39,11 +40,21 @@ class ListingDetailView(generics.RetrieveUpdateDestroyAPIView):
     permission_classes = (IsFarmer,)
 
     def get_queryset(self):
-        return Listing.objects.filter(farmer=self.request.user, is_active=True)
+        listings = Listing.objects.filter(farmer=self.request.user, is_active=True)
+        if self.request.method in ("PATCH", "PUT", "DELETE"):
+            return listings.select_for_update()
+        return listings
+
+    @transaction.atomic
+    def update(self, request, *args, **kwargs):
+        return super().update(request, *args, **kwargs)
+
+    @transaction.atomic
+    def destroy(self, request, *args, **kwargs):
+        return super().destroy(request, *args, **kwargs)
 
     def perform_destroy(self, instance):
-        instance.is_active = False
-        instance.save()
+        instance.deactivate()
 
 
 class MyListingView(generics.ListAPIView):

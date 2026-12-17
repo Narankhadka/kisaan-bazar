@@ -5,6 +5,7 @@ All endpoints require IsAdmin permission.
 import threading
 from pathlib import Path
 
+from django.db import transaction
 from django.db.models import Q
 from django.http import FileResponse, Http404
 from django.shortcuts import get_object_or_404
@@ -42,7 +43,7 @@ class AdminStatsView(APIView):
             'total_listings':           Listing.objects.filter(is_active=True).count(),
             'total_orders':             Order.objects.count(),
             'today_prices':             DailyPrice.objects.filter(date=today).count(),
-            'pending_orders':           Order.objects.filter(status='PENDING').count(),
+            'pending_orders':           Order.objects.filter(status='PENDING', is_active=True).count(),
             'pending_verifications':    User.objects.filter(role='FARMER', is_id_verified=False).count(),
         })
 
@@ -150,15 +151,19 @@ class AdminListingListView(ListAPIView):
 
 
 class AdminListingDeleteView(APIView):
-    """DELETE /api/admin/listings/<pk>/ — hard delete"""
+    """Archive listings with order history. Remove unused listings as before."""
     permission_classes = (IsAdmin,)
 
+    @transaction.atomic
     def delete(self, request, pk):
         try:
-            listing = Listing.objects.get(pk=pk)
+            listing = Listing.objects.select_for_update().get(pk=pk)
         except Listing.DoesNotExist:
             return Response({'detail': 'Listing not found.'}, status=status.HTTP_404_NOT_FOUND)
-        listing.delete()
+        if listing.orders.exists():
+            listing.deactivate()
+        else:
+            listing.delete()
         return Response(status=status.HTTP_204_NO_CONTENT)
 
 
