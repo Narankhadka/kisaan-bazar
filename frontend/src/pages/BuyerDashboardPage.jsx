@@ -1,3 +1,5 @@
+import { canOrder, canPay, displayNumber, displayTotal, orderTotal } from '../utils/orders';
+import { errorKey } from '../api/feedback';
 import { useState, useEffect } from 'react';
 import { Link, useNavigate } from 'react-router-dom';
 import api from '../api/axios';
@@ -217,6 +219,7 @@ function OverviewTab({ orders, loadingOrders }) {
                   <th className="px-4 py-2.5 font-medium">{t('dash.crop_col')}</th>
                   <th className="px-4 py-2.5 font-medium">{t('dash.farmer_col')}</th>
                   <th className="px-4 py-2.5 font-medium">{t('dash.qty_col')}</th>
+                  <th className="px-4 py-2.5 font-medium">{t('order.total')}</th>
                   <th className="px-4 py-2.5 font-medium">{t('dash.status_col')}</th>
                   <th className="px-4 py-2.5 font-medium">{t('dash.date_col')}</th>
                 </tr>
@@ -233,10 +236,11 @@ function OverviewTab({ orders, loadingOrders }) {
                         {o.farmer_name ?? '—'}
                         {o.farmer_district && <span className="text-gray-400 text-xs ml-1">({o.farmer_district})</span>}
                       </td>
-                      <td className="px-4 py-3 text-gray-600">{parseFloat(o.quantity_kg).toFixed(0)} kg</td>
+                      <td className="px-4 py-3 text-gray-600">{displayNumber(o.quantity_kg)} kg</td>
+                      <td className="px-4 py-3 text-gray-600">{displayTotal(o, t)}</td>
                       <td className="px-4 py-3">
                         <span className="px-2.5 py-0.5 rounded-full text-xs font-bold" style={{ backgroundColor: s.bg, color: s.color }}>
-                          {t(s.key)}
+                          {t(o.is_active ? s.key : 'order.cancelled')}
                         </span>
                       </td>
                       <td className="px-4 py-3 text-gray-400 text-xs">{new Date(o.created_at).toLocaleDateString('ne-NP')}</td>
@@ -327,18 +331,44 @@ function MyOrdersTab({ orders, setOrders, loading }) {
 
   const filtered = filter === 'all' ? orders : orders.filter(o => o.status === filter);
 
-  const handleCancel = async (id) => {
-    await api.delete(`/orders/${id}/`);
-    setOrders(prev => prev.filter(o => o.id !== id));
-    setConfirm(null);
+  const [orderError, setOrderError] = useState('');
+  const [cancelling, setCancelling] = useState(false);
+
+  const handleFailure = async err => {
+    const status = err.response?.status;
+    setOrderError(status === 404 ? 'order.changed' : errorKey(err));
+    if (status !== 400 && status !== 404) return;
+    try {
+      const { data } = await api.get('/orders/my/');
+      setOrders(data.results);
+    } catch {
+      setOrderError('request.load_failed');
+    }
   };
 
-  const handlePay = async (orderId) => {
-    setPaying(orderId);
+  const handleCancel = async id => {
+    setConfirm(null);
+    setCancelling(true);
+    setOrderError('');
     try {
-      const { data } = await api.post(`/orders/${orderId}/initiate-payment/`);
+      await api.delete(`/orders/${id}/`);
+      setOrders(prev => prev.filter(o => o.id !== id));
+    } catch (err) {
+      await handleFailure(err);
+    } finally {
+      setCancelling(false);
+    }
+  };
+
+  const handlePay = async order => {
+    if (!canPay(order) || paying !== null) return;
+    setPaying(order.id);
+    setOrderError('');
+    try {
+      const { data } = await api.post(`/orders/${order.id}/initiate-payment/`);
       submitEsewaForm(data);
-    } catch {
+    } catch (err) {
+      await handleFailure(err);
       setPaying(null);
     }
   };
@@ -346,6 +376,7 @@ function MyOrdersTab({ orders, setOrders, loading }) {
   return (
     <div>
       <h2 className="font-semibold text-gray-800 mb-4">{t('dash.my_orders')}</h2>
+      {orderError && <p role="alert" className="text-sm text-red-600 mb-3">{t(orderError)}</p>}
 
       <div className="flex gap-2 overflow-x-auto scrollbar-hide pb-1 mb-4">
         {filterKeys.map(f => (
@@ -379,9 +410,7 @@ function MyOrdersTab({ orders, setOrders, loading }) {
         <div className="flex flex-col gap-3">
           {filtered.map(o => {
             const s = STATUS_CFG[o.status] ?? STATUS_CFG.PENDING;
-            const totalValue = o.asking_price
-              ? (parseFloat(o.quantity_kg) * parseFloat(o.asking_price)).toFixed(0)
-              : null;
+            const totalValue = orderTotal(o);
             return (
               <div key={o.id} className="bg-white rounded-2xl border border-gray-100 shadow-sm p-4">
                 <div className="flex items-start justify-between mb-2">
@@ -398,15 +427,13 @@ function MyOrdersTab({ orders, setOrders, loading }) {
                     className="text-xs font-bold px-2.5 py-1 rounded-full flex-shrink-0 ml-2"
                     style={{ backgroundColor: s.bg, color: s.color }}
                   >
-                    {t(s.key)}
+                    {t(o.is_active ? s.key : 'order.cancelled')}
                   </span>
                 </div>
 
                 <div className="flex items-center gap-4 text-sm text-gray-600 mb-2">
-                  <span>{parseFloat(o.quantity_kg).toFixed(0)} kg</span>
-                  {totalValue && (
-                    <span className="font-medium" style={{ color: GREEN }}>≈ {t('currency')}{totalValue}</span>
-                  )}
+                  <span>{displayNumber(o.quantity_kg)} kg</span>
+                  <span className="font-medium" style={{ color: GREEN }}>{displayTotal(o, t)}</span>
                   <span className="text-gray-400 text-xs ml-auto">
                     {new Date(o.created_at).toLocaleDateString('ne-NP')}
                   </span>
@@ -431,14 +458,14 @@ function MyOrdersTab({ orders, setOrders, loading }) {
                   ) : null;
                 })()}
 
-                {/* ACCEPTED — show contact info prominently */}
-                {o.status === 'ACCEPTED' && o.farmer_phone && (
+                {/* Show only contacts shared by the order API */}
+                {o.is_active && ['ACCEPTED', 'COMPLETED'].includes(o.status) && o.farmer_phone && (
                   <div
                     className="flex items-center justify-between rounded-xl px-3 py-2.5 mb-2"
                     style={{ backgroundColor: '#f0fdf4', border: '1px solid #bbf7d0' }}
                   >
                     <div>
-                      <div className="text-xs text-green-600 font-medium mb-0.5">{t('dash.farmer_accepted')}</div>
+                      <div className="text-xs text-green-600 font-medium mb-0.5">{o.farmer_name}</div>
                       <div className="text-sm font-bold text-green-800"><PhoneIcon /> {o.farmer_phone}</div>
                     </div>
                     <a
@@ -451,11 +478,10 @@ function MyOrdersTab({ orders, setOrders, loading }) {
                   </div>
                 )}
 
-                {/* ACCEPTED + UNPAID — eSewa pay button */}
-                {o.status === 'ACCEPTED' && (!o.payment_status || o.payment_status === 'UNPAID') && totalValue && (
+                {canPay(o) && (
                   <button
-                    onClick={() => handlePay(o.id)}
-                    disabled={paying === o.id}
+                    onClick={() => handlePay(o)}
+                    disabled={paying !== null}
                     className="w-full mt-1 py-2.5 rounded-xl text-white text-xs font-bold disabled:opacity-60 hover:opacity-90 transition-opacity flex items-center justify-center gap-2"
                     style={{ backgroundColor: '#60BB46' }}
                   >
@@ -466,22 +492,10 @@ function MyOrdersTab({ orders, setOrders, loading }) {
                   </button>
                 )}
 
-                {/* ACCEPTED + PAID — paid badge */}
-                {o.status === 'ACCEPTED' && o.payment_status === 'PAID' && (() => {
-                  const ps = PAYMENT_STATUS_CFG.PAID;
-                  return (
-                    <div
-                      className="w-full mt-1 py-2.5 rounded-xl text-center text-xs font-bold"
-                      style={{ backgroundColor: ps.bg, color: ps.color }}
-                    >
-                      {t(ps.key)}
-                    </div>
-                  );
-                })()}
-
                 {/* PENDING — cancel button */}
-                {o.status === 'PENDING' && (
+                {o.is_active && o.status === 'PENDING' && (
                   <button
+                    disabled={cancelling}
                     onClick={() => setConfirm({ id: o.id })}
                     className="w-full mt-1 py-2 rounded-xl border border-red-200 text-red-500 text-xs font-medium hover:bg-red-50 transition-colors"
                   >
@@ -573,22 +587,23 @@ function SavedTab({ onOrderClick }) {
                   </div>
                   <div className="text-right">
                     <div className="font-bold text-base" style={{ color: GREEN }}>
-                      {t('currency')}{parseFloat(listing.asking_price).toFixed(0)}
+                      {t('currency')}{displayNumber(listing.asking_price)}
                     </div>
                     <div className="text-xs text-gray-400">{t('dash.per_kg')}</div>
                   </div>
                 </div>
                 <div className="text-xs text-gray-500 mb-3">
-                  {parseFloat(listing.quantity_kg).toFixed(0)} {t('dash.kg_available')}
+                  {displayNumber(listing.quantity_kg)} {t('dash.kg_available')}
                   {listing.farmer_name && <span className="ml-2">· {listing.farmer_name}</span>}
                 </div>
                 <div className="flex gap-2">
                   <button
+                    disabled={!canOrder(listing)}
                     onClick={() => onOrderClick(listing)}
                     className="flex-1 py-2 rounded-xl text-white text-xs font-bold hover:opacity-90 transition-opacity"
                     style={{ backgroundColor: ORANGE }}
                   >
-                    {t('dash.order_btn')}
+                    {t(canOrder(listing) ? 'dash.order_btn' : 'stock.unavailable')}
                   </button>
                   <button
                     onClick={() => handleUnsave(listing.id)}
@@ -611,12 +626,11 @@ function SavedTab({ onOrderClick }) {
 // Tab 4: Profile
 // ═══════════════════════════════════════════════════════════════════════════
 function ProfileTab({ user: initialUser }) {
-  const [localUser, setLocalUser] = useState(initialUser);
+  const { user: localUser, updateProfile, logout } = useAuth();
   const [editing,   setEditing]   = useState(false);
   const { t } = useLanguage();
   const [form, setForm] = useState({
     full_name:     initialUser.full_name     ?? '',
-    phone:         initialUser.phone         ?? '',
     district:      initialUser.district      ?? '',
     municipality:  initialUser.municipality  ?? '',
     business_type: initialUser.business_type ?? '',
@@ -629,7 +643,6 @@ function ProfileTab({ user: initialUser }) {
   const [pwForm, setPwForm] = useState({ current_password: '', new_password: '', confirm_password: '' });
   const [pwSaving, setPwSaving] = useState(false);
   const [pwError,  setPwError]  = useState('');
-  const [pwOk,     setPwOk]     = useState(false);
 
   const set    = (k, v) => setForm(f => ({ ...f, [k]: v }));
   const setPw  = (k, v) => setPwForm(f => ({ ...f, [k]: v }));
@@ -638,13 +651,12 @@ function ProfileTab({ user: initialUser }) {
     e.preventDefault();
     setSaving(true); setProfileError(''); setProfileOk(false);
     try {
-      const { data } = await api.patch('/auth/me/', form);
-      setLocalUser(prev => ({ ...prev, ...data }));
+      const photo = e.currentTarget.elements.profile_photo.files[0];
+      await updateProfile(form, photo);
       setProfileOk(true);
       setEditing(false);
     } catch (err) {
-      const d = err.response?.data;
-      setProfileError(typeof d === 'object' ? Object.values(d).flat().join(' ') : 'अपडेट गर्न सकिएन।');
+      setProfileError(t(errorKey(err)));
     } finally {
       setSaving(false);
     }
@@ -652,14 +664,12 @@ function ProfileTab({ user: initialUser }) {
 
   const handleChangePassword = async (e) => {
     e.preventDefault();
-    setPwSaving(true); setPwError(''); setPwOk(false);
+    setPwSaving(true); setPwError('');
     try {
       await api.post('/auth/change-password/', pwForm);
-      setPwOk(true);
-      setPwForm({ current_password: '', new_password: '', confirm_password: '' });
+      logout('auth.password_done');
     } catch (err) {
-      const d = err.response?.data;
-      setPwError(typeof d === 'object' ? Object.values(d).flat().join(' ') : 'पासवर्ड परिवर्तन गर्न सकिएन।');
+      setPwError(t(errorKey(err)));
     } finally {
       setPwSaving(false);
     }
@@ -740,8 +750,12 @@ function ProfileTab({ user: initialUser }) {
               <input value={form.full_name} onChange={e => set('full_name', e.target.value)} placeholder="पूरा नाम" className={INPUT} />
             </div>
             <div>
-              <label className="block text-xs font-medium text-gray-600 mb-1">फोन नम्बर</label>
-              <input value={form.phone} onChange={e => set('phone', e.target.value)} placeholder="९८xxxxxxxx" className={INPUT} />
+              <label className="block text-xs font-medium text-gray-600 mb-1">{t('prof.phone')}</label>
+              <input value={localUser.phone ?? ''} readOnly className={INPUT} />
+            </div>
+            <div>
+              <label className="block text-xs font-medium text-gray-600 mb-1">{t('reg.profile_photo')}</label>
+              <input name="profile_photo" type="file" accept="image/jpeg,image/png,image/webp" className={INPUT} />
             </div>
             <div>
               <label className="block text-xs font-medium text-gray-600 mb-1">जिल्ला</label>
@@ -792,7 +806,6 @@ function ProfileTab({ user: initialUser }) {
             </div>
           ))}
           {pwError && <div className="bg-red-50 border border-red-200 rounded-xl px-4 py-2 text-red-600 text-sm">{pwError}</div>}
-          {pwOk    && <div className="bg-green-50 border border-green-200 rounded-xl px-4 py-2 text-green-700 text-sm">✓ पासवर्ड सफलतापूर्वक परिवर्तन भयो।</div>}
           <button type="submit" disabled={pwSaving} className="w-full py-3 rounded-xl font-bold text-sm disabled:opacity-50 hover:opacity-90 transition-opacity" style={{ backgroundColor: GREEN, color: 'white' }}>
             {pwSaving ? 'परिवर्तन गर्दैछ...' : 'पासवर्ड परिवर्तन गर्नुस्'}
           </button>
@@ -820,8 +833,7 @@ function QuickOrderModal({ listing, onClose, onOrdered }) {
       onOrdered(data);
       onClose();
     } catch (err) {
-      const d = err.response?.data;
-      setError(typeof d === 'object' ? Object.values(d).flat().join(' ') : 'अर्डर गर्न सकिएन।');
+      setError(t(errorKey(err)));
     } finally {
       setSaving(false);
     }
@@ -834,7 +846,7 @@ function QuickOrderModal({ listing, onClose, onOrdered }) {
         <div>
           <div className="font-bold text-gray-800">{listing.crop?.name_nepali}</div>
           <div className="text-sm font-medium" style={{ color: GREEN }}>
-            {t('currency')}{parseFloat(listing.asking_price).toFixed(0)}/kg
+            {t('currency')}{displayNumber(listing.asking_price)}/kg
           </div>
           <div className="text-xs text-gray-500"><LocationIcon /> {listing.district} · {listing.farmer_name}</div>
         </div>
@@ -843,7 +855,7 @@ function QuickOrderModal({ listing, onClose, onOrdered }) {
         <div>
           <label className="block text-sm font-medium text-gray-700 mb-1.5">{t('dash.qty_label')}</label>
           <input
-            required type="number" min="1"
+            required type="number" min="0.01" step="0.01" max={listing.quantity_kg}
             value={form.quantity_kg} onChange={e => set('quantity_kg', e.target.value)}
             placeholder="कति kg चाहिन्छ?" className={INPUT}
           />
@@ -884,10 +896,10 @@ export default function BuyerDashboardPage() {
   const [loadingOrders, setLoadingOrders] = useState(true);
   const [orderListing, setOrderListing] = useState(null); // for quick order modal
 
+  const role = user?.role;
   useEffect(() => {
     if (authLoading) return;
-    if (!user) { navigate('/login'); return; }
-    if (user.role !== 'BUYER') return;
+    if (role !== 'BUYER') return;
 
     const controller = new AbortController();
     api.get('/orders/my/', { signal: controller.signal })
@@ -895,7 +907,7 @@ export default function BuyerDashboardPage() {
       .catch(() => {})
       .finally(() => setLoadingOrders(false));
     return () => controller.abort();
-  }, [user, authLoading]);
+  }, [role, authLoading, user?.id]);
 
   if (authLoading) {
     return (

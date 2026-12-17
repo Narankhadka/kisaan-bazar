@@ -1,3 +1,4 @@
+import { errorKey, retrySeconds } from '../api/feedback';
 import { useState, useEffect, useRef, useCallback } from 'react';
 import { useNavigate } from 'react-router-dom';
 import { useAuth } from '../context/AuthContext';
@@ -128,7 +129,7 @@ const OTP_EXPIRY_SECS   = 600;  // 10 minutes
 const RESEND_COOLDOWN   = 60;   // seconds before resend is available
 
 export default function VerifyPhonePage() {
-  const { user, clearPhoneWarning } = useAuth();
+  const { user, recovery, finishRecovery, updateProfile, logout, phoneWarning } = useAuth();
   const navigate = useNavigate();
   const { t } = useLanguage();
 
@@ -137,7 +138,12 @@ export default function VerifyPhonePage() {
   const [success, setSuccess]     = useState(false);
   const [error, setError]         = useState('');
   const [shake, setShake]         = useState(false);
-  const [devMode, setDevMode]     = useState(false);
+  const [sending, setSending] = useState(!user?.is_phone_verified);
+  const token = recovery?.token;
+  const otpRequest = useCallback((action, body) => {
+    const headers = token ? { Authorization: 'Verification ' + token } : {};
+    return api.post('/auth/' + action + '-otp/', body, { headers });
+  }, [token]);
 
   // Countdown timer (seconds remaining until OTP expires)
   const [timerSecs, setTimerSecs]     = useState(OTP_EXPIRY_SECS);
@@ -145,41 +151,59 @@ export default function VerifyPhonePage() {
   const timerRef  = useRef(null);
   const resendRef = useRef(null);
 
-  // Redirect if already verified
-  useEffect(() => {
-    if (user?.is_phone_verified) {
-      navigateToDashboard();
-    }
-  }, [user]);
-
-  const navigateToDashboard = () => {
+  const navigateToDashboard = useCallback(() => {
     if (user?.role === 'FARMER') navigate('/dashboard', { replace: true });
     else if (user?.role === 'BUYER') navigate('/buyer-dashboard', { replace: true });
     else navigate('/', { replace: true });
-  };
+  }, [navigate, user?.role]);
 
-  // Send OTP on mount and restart timers
+  useEffect(() => {
+    if (!success && user?.is_phone_verified) navigateToDashboard();
+    if (!success) return;
+    const timer = setTimeout(navigateToDashboard, 2000);
+    return () => clearTimeout(timer);
+  }, [user?.is_phone_verified, navigateToDashboard, success]);
+
+  const handleFailure = useCallback(err => {
+    const { status, data, headers } = err.response || {};
+    if (token && status === 401) {
+      finishRecovery('auth.recovery_expired');
+      navigate('/login', { replace: true });
+      return;
+    }
+    const wait = retrySeconds(headers?.['retry-after']);
+    if (status === 429 || wait) {
+      setResendSecs(previous => Math.max(previous, wait || RESEND_COOLDOWN));
+    }
+    const message = typeof data?.error === 'string' ? data.error : '';
+    if (status === 400 && message.includes('म्याद')) {
+      setTimerSecs(0);
+      setError('otp.err_expired');
+    } else if (status === 400 && message.includes('गलत')) {
+      setError('otp.err_wrong');
+    } else {
+      setError(status === 503 ? 'auth.sms' : errorKey(err));
+    }
+  }, [finishRecovery, navigate, token]);
+
   const sendOTP = useCallback(async () => {
-    setError('');
     try {
-      const { data } = await api.post('/auth/send-otp/');
-      setDevMode(!!data.dev_mode);
-      // Reset timers
+      await otpRequest('send', {});
       setTimerSecs(OTP_EXPIRY_SECS);
       setResendSecs(RESEND_COOLDOWN);
     } catch (err) {
-      const msg = err?.response?.data?.error || '';
-      if (msg.includes('धेरै') || err?.response?.status === 429) {
-        setError(t('otp.err_rate_limit'));
-      } else {
-        setError(t('otp.err_generic'));
-      }
+      handleFailure(err);
+    } finally {
+      setSending(false);
     }
-  }, [t]);
+  }, [otpRequest, handleFailure]);
 
+  const requested = useRef(false);
   useEffect(() => {
+    if (requested.current || user?.is_phone_verified || (!user && !token)) return;
+    requested.current = true;
     sendOTP();
-  }, []);
+  }, [user, token, sendOTP]);
 
   // OTP expiry countdown
   useEffect(() => {
@@ -220,24 +244,29 @@ export default function VerifyPhonePage() {
 
   const handleVerify = async (overrideDigits) => {
     const otp = (overrideDigits || digits).join('');
-    if (otp.length < 6) return;
+    if (sending || verifying || !/^\d{6}$/.test(otp)) return;
 
     setVerifying(true);
     setError('');
     try {
-      await api.post('/auth/verify-otp/', { otp });
-      setSuccess(true);
-      clearPhoneWarning();
-      setTimeout(() => navigateToDashboard(), 2000);
-    } catch (err) {
-      const msg = err?.response?.data?.error || '';
-      if (msg.includes('म्याद')) {
-        setError(t('otp.err_expired'));
-      } else if (msg.includes('गलत')) {
-        setError(t('otp.err_wrong'));
-      } else {
-        setError(t('otp.err_generic'));
+      await otpRequest('verify', { otp });
+      if (token) {
+        finishRecovery('auth.verified');
+        navigate('/login', { replace: true });
+        return;
       }
+      try {
+        await updateProfile();
+        setSuccess(true);
+      } catch (err) {
+        if (err.code !== 'ERR_CANCELED') {
+          logout('auth.verified');
+          navigate('/login', { replace: true });
+        }
+      }
+    } catch (err) {
+      if (err.response?.status === 429) setTimerSecs(0);
+      handleFailure(err);
       triggerShake();
       setDigits(Array(6).fill(''));
     } finally {
@@ -255,7 +284,9 @@ export default function VerifyPhonePage() {
   };
 
   const handleResend = async () => {
-    if (resendSecs > 0) return;
+    if (resendSecs > 0 || sending || verifying) return;
+    setSending(true);
+    setResendSecs(RESEND_COOLDOWN);
     setDigits(Array(6).fill(''));
     setError('');
     await sendOTP();
@@ -309,7 +340,7 @@ export default function VerifyPhonePage() {
           </div>
           <h1 className="text-xl md:text-3xl font-bold">{t('otp.title')}</h1>
           <p className="text-green-200 text-sm mt-2 md:mt-3 md:max-w-xs">
-            {t('otp.subtitle').replace('{phone}', user?.phone || '98XXXXXXXX')}
+            {t('otp.subtitle').replace('{phone}', user?.phone || recovery?.phone || '')}
           </p>
         </div>
 
@@ -324,16 +355,11 @@ export default function VerifyPhonePage() {
 
             <div className="p-6 flex flex-col gap-5">
 
-              {/* Dev mode notice */}
-              {devMode && (
-                <div className="bg-yellow-50 border border-yellow-200 rounded-xl px-4 py-2.5 text-xs text-yellow-700">
-                  {t('otp.dev_notice')}
-                </div>
-              )}
-
               {/* 24-hour warning */}
               <div className="bg-orange-50 border border-orange-200 rounded-xl px-4 py-2.5 text-xs text-orange-700">
-                {t('otp.warning_24h')}
+                {token ? t('auth.recovery') : phoneWarning
+                  ? t('banner.phone_pending', { h: phoneWarning.hours_remaining })
+                  : t('otp.warning_24h')}
               </div>
 
               {/* OTP boxes */}
@@ -341,12 +367,12 @@ export default function VerifyPhonePage() {
                 digits={digits}
                 onChange={handleDigitsChange}
                 shake={shake}
-                disabled={verifying || otpExpired}
+                disabled={verifying || sending || otpExpired}
               />
 
               {/* Error */}
               {error && (
-                <p className="text-center text-sm text-red-600 font-medium">{error}</p>
+                <p className="text-center text-sm text-red-600 font-medium">{t(error)}</p>
               )}
 
               {/* Timer */}
@@ -363,7 +389,7 @@ export default function VerifyPhonePage() {
               {/* Submit button */}
               <button
                 onClick={() => handleVerify()}
-                disabled={!allFilled || verifying || otpExpired}
+                disabled={!allFilled || verifying || sending || otpExpired}
                 className="w-full py-3.5 rounded-xl text-white font-bold text-sm disabled:opacity-50 hover:opacity-90 active:opacity-80 transition-opacity cursor-pointer"
                 style={{ backgroundColor: '#1a6b2e', minHeight: 48 }}
               >
@@ -383,6 +409,7 @@ export default function VerifyPhonePage() {
                   </p>
                 ) : (
                   <button
+                    disabled={sending || verifying}
                     onClick={handleResend}
                     className="text-sm font-medium underline cursor-pointer"
                     style={{ color: '#f97316' }}

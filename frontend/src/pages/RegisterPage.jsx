@@ -1,3 +1,4 @@
+import { errorKey } from '../api/feedback';
 import { Component, useState, useEffect, useRef } from 'react';
 import { useNavigate, Link } from 'react-router-dom';
 import api from '../api/axios';
@@ -52,12 +53,12 @@ const ID_TYPES = [
 ];
 
 const BUSINESS_TYPES_NE = [
-  'व्यक्तिगत', 'होटल-रेस्टुरेन्ट', 
+  'व्यक्तिगत', 'होटल-रेस्टुरेन्ट',
   'सुपरमार्केट', 'थोक व्यापारी', 'अन्य',
 ];
 
 const BUSINESS_TYPES_EN = [
-  'Individual', 'Hotel/Restaurant', 
+  'Individual', 'Hotel/Restaurant',
   'Supermarket', 'Wholesaler', 'Other',
 ];
 
@@ -324,7 +325,6 @@ function RegisterForm() {
     return Object.keys(e).length === 0;
   };
 
-  const totalSteps = form.role === 'BUYER' ? 2 : 3;
 
   const handleNext = () => {
     if (step === 1 && validateStep1()) { setErrors({}); setStep(2); }
@@ -370,15 +370,13 @@ function RegisterForm() {
       // FARMER: show pending screen (cannot login until admin verifies ID)
       setSuccess(true);
     } catch (err) {
-      const d = err.response?.data;
-      if (d && typeof d === 'object') {
-        setServerErrors(d);
-        const step1Fields = ['email', 'phone', 'password', 'full_name'];
-        const step2Fields = ['district', 'municipality', 'business_type'];
-        const keys = Object.keys(d);
-        if (keys.some(k => step1Fields.includes(k))) setStep(1);
-        else if (keys.some(k => step2Fields.includes(k))) setStep(2);
-      }
+      const data = err.response?.data;
+      const keys = data && typeof data === 'object' ? Object.keys(data) : [];
+      const field = keys.find(key => Object.hasOwn(form, key) || Object.hasOwn(files, key));
+      const limited = err.response?.status === 403 && typeof data === 'string';
+      setServerErrors({ [field || 'general']: t(limited ? 'auth.limit' : errorKey(err)) });
+      if (['email', 'phone', 'password', 'full_name'].includes(field)) setStep(1);
+      else if (['district', 'municipality', 'business_type'].includes(field)) setStep(2);
     } finally {
       setLoading(false);
     }
@@ -486,6 +484,9 @@ function RegisterForm() {
           <div className="px-6 pb-8">
 
             {/* ── STEP 1 ── */}
+            {step !== 3 && Object.values(serverErrors).length > 0 && (
+              <p role="alert" className="text-sm text-red-600">{Object.values(serverErrors)[0]}</p>
+            )}
             {step === 1 && (
               <div className="flex flex-col gap-4">
                 <h2 className="text-base font-bold text-gray-800 mb-1">{t('reg.step1')}</h2>
@@ -740,7 +741,7 @@ function RegisterForm() {
             </option>
                     ))}
                   </select>
-            {fieldError('business_type') && 
+            {fieldError('business_type') &&
                   <p className={ERROR}>
               {fieldError('business_type')}
                  </p>}

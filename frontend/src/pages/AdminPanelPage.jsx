@@ -1,4 +1,6 @@
-import { useState, useEffect, useCallback } from 'react';
+import { displayNumber, displayTotal } from '../utils/orders';
+import { errorKey } from '../api/feedback';
+import { useState, useEffect, useMemo } from 'react';
 import api from '../api/axios';
 import { useLanguage } from '../context/LanguageContext';
 
@@ -48,7 +50,7 @@ function StatCard({ icon, label, value, accent }) {
 
 // ── Status Badge ──────────────────────────────────────────────────────────────
 
-function StatusBadge({ value }) {
+function StatusBadge({ value, status = value }) {
   const CFG = {
     PENDING:   { bg: '#fef3c7', color: '#92400e' },
     ACCEPTED:  { bg: '#d1fae5', color: '#065f46' },
@@ -60,7 +62,7 @@ function StatusBadge({ value }) {
     MANUAL:    { bg: '#ede9fe', color: '#5b21b6' },
     KALIMATI:  { bg: '#d1fae5', color: '#065f46' },
   };
-  const s = CFG[value] || { bg: '#f3f4f6', color: '#6b7280' };
+  const s = CFG[status] || { bg: '#f3f4f6', color: '#6b7280' };
   return (
     <span className="inline-block px-2 py-0.5 rounded-full text-xs font-medium" style={{ backgroundColor: s.bg, color: s.color }}>
       {value}
@@ -123,16 +125,8 @@ const TABS = [
 
 // ── OverviewTab ───────────────────────────────────────────────────────────────
 
-function OverviewTab({ t }) {
-  const [stats, setStats] = useState(null);
-
-  useEffect(() => {
-    const controller = new AbortController();
-    api.get('/admin/stats/', { signal: controller.signal })
-      .then(r => setStats(r.data)).catch(() => {});
-    return () => controller.abort();
-  }, []);
-
+function OverviewTab({ t, stats, failed }) {
+  if (failed) return <RequestError />;
   const cards = stats ? [
     { label: t('admin.total_users'),         value: stats.total_users,          accent: BLUE,   icon: <UsersIcon /> },
     { label: t('admin.total_farmers'),       value: stats.total_farmers,        accent: GREEN,  icon: <SproutIcon /> },
@@ -162,15 +156,48 @@ function OverviewTab({ t }) {
 
 // ── ID Verification Modal ─────────────────────────────────────────────────────
 
-function IDModal({ user, onClose, onVerify, onReject }) {
+function DocumentPreview({ userId, side, label }) {
+  const { t } = useLanguage();
+  const [url, setUrl] = useState('');
+  const [error, setError] = useState('');
+
+  useEffect(() => {
+    const controller = new AbortController();
+    let preview;
+    api.get(`/admin/users/${userId}/documents/${side}/`, {
+      responseType: 'blob', signal: controller.signal,
+    }).then(({ data }) => {
+      if (controller.signal.aborted) return;
+      if (!['image/jpeg', 'image/png'].includes(data.type)) {
+        setError('request.load_failed');
+        return;
+      }
+      preview = URL.createObjectURL(data);
+      setUrl(preview);
+    }).catch(err => {
+      if (!controller.signal.aborted) {
+        setError(err.response?.status === 404 ? 'admin.no_photo' : errorKey(err));
+      }
+    });
+    return () => {
+      controller.abort();
+      if (preview) URL.revokeObjectURL(preview);
+    };
+  }, [userId, side]);
+
+  if (error) return <p role="alert" className="text-xs text-red-600">{t(error)}</p>;
+  if (!url) return <SpinIcon />;
+  return (
+    <a href={url} target="_blank" rel="noreferrer">
+      <img src={url} alt={label} className="rounded-xl border border-gray-200 w-full object-cover max-h-40 hover:opacity-90 transition-opacity"
+        onError={() => setError('request.load_failed')} />
+    </a>
+  );
+}
+
+function IDModal({ actionFailed, user, onClose, onDecision, saving }) {
   const { t } = useLanguage();
   if (!user) return null;
-  const BASE = 'http://localhost:8000';
-  const imgUrl = (path) => {
-    if (!path) return null;
-    if (path.startsWith('http')) return path;
-    return `${BASE}/${path.replace(/^\//, '')}`;
-  };
 
   return (
     <div
@@ -178,6 +205,7 @@ function IDModal({ user, onClose, onVerify, onReject }) {
       onClick={e => e.target === e.currentTarget && onClose()}
     >
       <div className="bg-white rounded-2xl shadow-xl w-full max-w-lg overflow-hidden">
+        {actionFailed && <p role="alert" className="text-sm text-red-600">{t(actionFailed)}</p>}
         <div className="flex items-center justify-between px-5 py-4 border-b border-gray-100">
           <h3 className="font-bold text-gray-900">{t('admin.id_review_title')}</h3>
           <button type="button" onClick={onClose} className="text-gray-400 hover:text-gray-600 text-xl leading-none">&times;</button>
@@ -192,17 +220,18 @@ function IDModal({ user, onClose, onVerify, onReject }) {
             <div><span className="text-gray-500">{t('admin.id_number_label')}:</span> <span className="font-medium">{user.id_number || '—'}</span></div>
           </div>
           <div className="grid grid-cols-2 gap-3">
-            {[[t('admin.id_front_label'), user.id_front_photo], [t('admin.id_back_label'), user.id_back_photo]].map(([label, path]) => (
-              <div key={label}>
-                <p className="text-xs text-gray-500 mb-1">{label}</p>
-                {imgUrl(path)
-                  ? <a href={imgUrl(path)} target="_blank" rel="noreferrer">
-                      <img src={imgUrl(path)} alt={label} className="rounded-xl border border-gray-200 w-full object-cover max-h-40 hover:opacity-90 transition-opacity" onError={e => { e.target.src = '/placeholder.png'; }} />
-                    </a>
-                  : <div className="rounded-xl border border-dashed border-gray-300 bg-gray-50 h-28 flex items-center justify-center text-xs text-gray-400">{t('admin.no_photo')}</div>
-                }
-              </div>
-            ))}
+            {['front', 'back'].map(side => {
+              const label = t(`admin.id_${side}_label`);
+              const path = user[`id_${side}_photo`];
+              return (
+                <div key={side}>
+                  <p className="text-xs text-gray-500 mb-1">{label}</p>
+                  {path
+                    ? <DocumentPreview key={`${user.id}:${path}`} userId={user.id} side={side} label={label} />
+                    : <div className="rounded-xl border border-dashed border-gray-300 bg-gray-50 h-28 flex items-center justify-center text-xs text-gray-400">{t('admin.no_photo')}</div>}
+                </div>
+              );
+            })}
           </div>
           <div className="flex items-center gap-2 pt-1">
             <span className="text-xs text-gray-500">{t('admin.current_status')}:</span>
@@ -214,7 +243,8 @@ function IDModal({ user, onClose, onVerify, onReject }) {
         <div className="flex gap-3 px-5 py-4 border-t border-gray-100">
           <button
             type="button"
-            onClick={() => onVerify(user)}
+            disabled={saving}
+            onClick={() => onDecision(user, 'verify')}
             className="flex-1 py-2.5 rounded-xl text-white text-sm font-bold hover:opacity-90 transition-opacity"
             style={{ backgroundColor: GREEN }}
           >
@@ -222,7 +252,8 @@ function IDModal({ user, onClose, onVerify, onReject }) {
           </button>
           <button
             type="button"
-            onClick={() => onReject(user)}
+            disabled={saving}
+            onClick={() => onDecision(user, 'reject')}
             className="flex-1 py-2.5 rounded-xl text-white text-sm font-bold hover:opacity-90 transition-opacity"
             style={{ backgroundColor: RED }}
           >
@@ -243,13 +274,77 @@ function IDModal({ user, onClose, onVerify, onReject }) {
 
 // ── UsersTab ──────────────────────────────────────────────────────────────────
 
-function UsersTab({ t, pendingCount }) {
-  const [users,      setUsers]      = useState([]);
+function RequestError({ action = false }) {
+  const { t } = useLanguage();
+  return (
+    <p role="alert" className="text-sm text-red-600 mb-4">
+      {t(action ? 'request.action_failed' : 'request.load_failed')}
+    </p>
+  );
+}
+
+// All five tables use the same DRF results/next format. A filter change
+// cancels both the first page and any pending request for more rows.
+function useAdminTable(url, params) {
+  const [rows, setRows] = useState([]);
+  const [page, setPage] = useState(null);
+  const [revision, setRevision] = useState(0);
+  const loading = !page || page.params !== params || page.revision !== revision || page.appending;
+
+  useEffect(() => {
+    const controller = new AbortController();
+    const { signal } = controller;
+    api.get(url, { params, signal })
+      .then(({ data }) => {
+        if (signal.aborted) return;
+        setRows(data.results);
+        setPage({ params, revision, signal, next: data.next, firstRows: data.results });
+      })
+      .catch(() => {
+        if (signal.aborted) return;
+        setRows([]);
+        setPage({ params, revision, signal, failed: true });
+      });
+    return () => controller.abort();
+  }, [url, params, revision]);
+
+  const loadMore = async () => {
+    if (loading || !page.next) return;
+    setPage({ ...page, appending: true, failed: false });
+    try {
+      // DRF pagination can include the backend host. Keep credentials on our API origin.
+      const next = new URL(page.next, window.location.origin);
+      if (next.pathname !== '/api' + url) throw new Error('Unexpected page URL');
+      const { data } = await api.get(url + next.search, { signal: page.signal });
+      if (page.signal.aborted) return;
+      setRows(prev => [...prev, ...data.results]);
+      setPage({ ...page, next: data.next, failed: false });
+    } catch {
+      if (!page.signal.aborted) setPage({ ...page, failed: true });
+    }
+  };
+
+  const reload = () => setRevision(n => n + 1);
+  return {
+    rows, setRows, loading, loadMore, reload,
+    firstRows: page?.firstRows ?? [],
+    nextUrl: page?.next,
+    failed: !loading && page.failed,
+  };
+}
+
+function UsersTab({ t, pendingCount, refreshStats }) {
   const [search,     setSearch]     = useState('');
   const [role,       setRole]       = useState('');
   const [pending,    setPending]    = useState(false);
-  const [nextUrl,    setNextUrl]    = useState(null);
-  const [loading,    setLoading]    = useState(false);
+  const [actionFailed, setActionFailed] = useState(false);
+  const params = useMemo(() => ({
+    search: search || undefined,
+    role: role || undefined,
+    pending_verification: pending ? 'true' : undefined,
+  }), [search, role, pending]);
+  const { rows: users, setRows: setUsers, loading, nextUrl, loadMore, failed } =
+    useAdminTable('/admin/users/', params);
   const [idModal,    setIdModal]    = useState(null);   // user object or null
   const [toast,      setToast]      = useState('');     // success message
 
@@ -258,49 +353,22 @@ function UsersTab({ t, pendingCount }) {
     setTimeout(() => setToast(''), 3000);
   };
 
-  const fetchUsers = useCallback(async (reset = true) => {
-    setLoading(true);
+  const [saving, setSaving] = useState(false);
+  const decide = async (user, action) => {
+    setActionFailed(false);
+    setSaving(true);
     try {
-      const params = {};
-      if (search)  params.search  = search;
-      if (role)    params.role    = role;
-      if (pending) params.pending_verification = 'true';
-      const r = await api.get('/admin/users/', { params });
-      setUsers(reset ? r.data.results : prev => [...prev, ...r.data.results]);
-      setNextUrl(r.data.next);
-    } catch {}
-    setLoading(false);
-  }, [search, role, pending]);
-
-  useEffect(() => { fetchUsers(true); }, [fetchUsers]);
-
-  const loadMore = async () => {
-    if (!nextUrl) return;
-    setLoading(true);
-    try {
-      const r = await api.get(nextUrl);
-      setUsers(prev => [...prev, ...r.data.results]);
-      setNextUrl(r.data.next);
-    } catch {}
-    setLoading(false);
-  };
-
-  const verifyUser = async (user) => {
-    try {
-      const r = await api.patch(`/admin/users/${user.id}/verify/`, { action: 'verify' });
-      setUsers(prev => prev.map(u => u.id === user.id ? { ...u, is_id_verified: r.data.is_id_verified } : u));
+      const { data } = await api.patch(`/admin/users/${user.id}/verify/`, { action });
+      setUsers(prev => prev.map(u => u.id === data.id ? { ...u, is_id_verified: data.is_id_verified } : u)
+        .filter(u => !pending || !u.is_id_verified));
       setIdModal(null);
-      showToast(t('admin.verified_toast').replace('{name}', user.username));
-    } catch {}
-  };
-
-  const rejectUser = async (user) => {
-    try {
-      await api.patch(`/admin/users/${user.id}/verify/`, { is_id_verified: false });
-      setUsers(prev => prev.map(u => u.id === user.id ? { ...u, is_id_verified: false } : u));
-      setIdModal(null);
-      showToast(t('admin.rejected_toast').replace('{name}', user.username));
-    } catch {}
+      refreshStats();
+      showToast(t(data.is_id_verified ? 'admin.verified_toast' : 'admin.rejected_toast', { name: user.username }));
+    } catch (err) {
+      setActionFailed(errorKey(err));
+    } finally {
+      setSaving(false);
+    }
   };
 
   const ROLE_LABEL = { FARMER: t('admin.farmer'), BUYER: t('admin.buyer'), ADMIN: t('admin.admin') };
@@ -316,10 +384,11 @@ function UsersTab({ t, pendingCount }) {
 
       {/* ID Modal */}
       <IDModal
+        actionFailed={actionFailed}
         user={idModal}
-        onClose={() => setIdModal(null)}
-        onVerify={verifyUser}
-        onReject={rejectUser}
+        onClose={() => { if (saving) return; setIdModal(null); setActionFailed(false); }}
+        onDecision={decide}
+        saving={saving}
       />
 
       <h2 className="text-lg font-bold text-gray-900 mb-4">{t('admin.tab_users')}</h2>
@@ -357,6 +426,7 @@ function UsersTab({ t, pendingCount }) {
         </button>
       </div>
 
+      {failed && <RequestError />}
       <Table
         headers={[
           t('admin.phone'), t('admin.full_name'), t('admin.role'),
@@ -364,7 +434,7 @@ function UsersTab({ t, pendingCount }) {
           t('admin.email'), t('admin.phone_verified'), t('admin.id_verified'),
           t('admin.joined'), '',
         ]}
-        empty={users.length === 0 && !loading ? t('admin.no_data') : null}
+        empty={users.length === 0 && !loading && !failed ? t('admin.no_data') : null}
       >
         {users.map(u => (
           <tr key={u.id} className="border-b border-gray-50 hover:bg-gray-50 transition-colors">
@@ -415,45 +485,29 @@ function UsersTab({ t, pendingCount }) {
 // ── ListingsTab ───────────────────────────────────────────────────────────────
 
 function ListingsTab({ t }) {
-  const [listings, setListings] = useState([]);
-  const [nextUrl,  setNextUrl]  = useState(null);
-  const [loading,  setLoading]  = useState(false);
-
-  useEffect(() => {
-    const controller = new AbortController();
-    setLoading(true);
-    api.get('/admin/listings/', { signal: controller.signal })
-      .then(r => { setListings(r.data.results); setNextUrl(r.data.next); })
-      .catch(() => {})
-      .finally(() => setLoading(false));
-    return () => controller.abort();
-  }, []);
-
-  const loadMore = async () => {
-    if (!nextUrl) return;
-    setLoading(true);
-    try {
-      const r = await api.get(nextUrl);
-      setListings(prev => [...prev, ...r.data.results]);
-      setNextUrl(r.data.next);
-    } catch {}
-    setLoading(false);
-  };
+  const [actionFailed, setActionFailed] = useState(false);
+  const { rows: listings, setRows: setListings, loading, nextUrl, loadMore, failed } =
+    useAdminTable('/admin/listings/');
 
   const handleDelete = async (id) => {
     if (!window.confirm(t('admin.delete_confirm'))) return;
+    setActionFailed(false);
     try {
       await api.delete(`/admin/listings/${id}/`);
       setListings(prev => prev.filter(l => l.id !== id));
-    } catch {}
+    } catch {
+      setActionFailed(true);
+    }
   };
 
   return (
     <div>
       <h2 className="text-lg font-bold text-gray-900 mb-4">{t('admin.tab_listings')}</h2>
+      {actionFailed && <RequestError action />}
+      {failed && <RequestError />}
       <Table
         headers={[t('admin.crop'), t('admin.farmer_name'), t('admin.district'), t('admin.qty'), t('admin.price'), t('admin.status'), '']}
-        empty={listings.length === 0 && !loading ? t('admin.no_data') : null}
+        empty={listings.length === 0 && !loading && !failed ? t('admin.no_data') : null}
       >
         {listings.map(l => (
           <tr key={l.id} className="border-b border-gray-50 hover:bg-gray-50 transition-colors">
@@ -462,9 +516,9 @@ function ListingsTab({ t }) {
             </td>
             <td className="px-4 py-3 text-gray-700">{l.farmer_name}</td>
             <td className="px-4 py-3 text-gray-600">{l.district}</td>
-            <td className="px-4 py-3 text-gray-600">{parseFloat(l.quantity_kg).toFixed(0)} kg</td>
+            <td className="px-4 py-3 text-gray-600">{displayNumber(l.quantity_kg)} kg</td>
             <td className="px-4 py-3 font-medium" style={{ color: GREEN }}>
-              {t('currency')}{parseFloat(l.asking_price).toFixed(0)}
+              {t('currency')}{displayNumber(l.asking_price)}
             </td>
             <td className="px-4 py-3">
               <StatusBadge value={l.is_active ? 'ACTIVE' : 'INACTIVE'} />
@@ -490,34 +544,9 @@ function ListingsTab({ t }) {
 // ── OrdersTab ─────────────────────────────────────────────────────────────────
 
 function OrdersTab({ t }) {
-  const [orders,  setOrders]  = useState([]);
-  const [filter,  setFilter]  = useState('');
-  const [nextUrl, setNextUrl] = useState(null);
-  const [loading, setLoading] = useState(false);
-
-  const fetchOrders = useCallback(async () => {
-    setLoading(true);
-    try {
-      const params = filter ? { status: filter } : {};
-      const r = await api.get('/admin/orders/', { params });
-      setOrders(r.data.results);
-      setNextUrl(r.data.next);
-    } catch {}
-    setLoading(false);
-  }, [filter]);
-
-  useEffect(() => { fetchOrders(); }, [fetchOrders]);
-
-  const loadMore = async () => {
-    if (!nextUrl) return;
-    setLoading(true);
-    try {
-      const r = await api.get(nextUrl);
-      setOrders(prev => [...prev, ...r.data.results]);
-      setNextUrl(r.data.next);
-    } catch {}
-    setLoading(false);
-  };
+  const [filter, setFilter] = useState('');
+  const params = useMemo(() => filter ? { status: filter } : {}, [filter]);
+  const { rows: orders, loading, nextUrl, loadMore, failed } = useAdminTable('/admin/orders/', params);
 
   return (
     <div>
@@ -533,9 +562,10 @@ function OrdersTab({ t }) {
           ))}
         </select>
       </div>
+      {failed && <RequestError />}
       <Table
-        headers={[t('admin.crop'), t('admin.buyer_name'), t('admin.farmer_name'), t('admin.qty'), t('admin.price'), t('admin.status'), t('admin.date')]}
-        empty={orders.length === 0 && !loading ? t('admin.no_data') : null}
+        headers={[t('admin.crop'), t('admin.buyer_name'), t('admin.farmer_name'), t('admin.qty'), t('order.total'), t('admin.status'), t('admin.date')]}
+        empty={orders.length === 0 && !loading && !failed ? t('admin.no_data') : null}
       >
         {orders.map(o => (
           <tr key={o.id} className="border-b border-gray-50 hover:bg-gray-50 transition-colors">
@@ -544,11 +574,11 @@ function OrdersTab({ t }) {
             </td>
             <td className="px-4 py-3 text-gray-700">{o.buyer_name}</td>
             <td className="px-4 py-3 text-gray-700">{o.farmer_name}</td>
-            <td className="px-4 py-3 text-gray-600">{parseFloat(o.quantity_kg).toFixed(0)} kg</td>
+            <td className="px-4 py-3 text-gray-600">{displayNumber(o.quantity_kg)} kg</td>
             <td className="px-4 py-3 font-medium" style={{ color: GREEN }}>
-              {t('currency')}{parseFloat(o.asking_price || 0).toFixed(0)}
+              {displayTotal(o, t)}
             </td>
-            <td className="px-4 py-3"><StatusBadge value={o.status} /></td>
+            <td className="px-4 py-3"><StatusBadge value={o.is_active ? t('status.' + o.status) : t('order.cancelled')} status={o.is_active ? o.status : 'CANCELLED'} /></td>
             <td className="px-4 py-3 text-gray-500 text-xs">
               {new Date(o.created_at).toLocaleDateString()}
             </td>
@@ -564,9 +594,9 @@ function OrdersTab({ t }) {
 // ── PricesTab ─────────────────────────────────────────────────────────────────
 
 function PricesTab({ t }) {
-  const [prices,   setPrices]   = useState([]);
-  const [nextUrl,  setNextUrl]  = useState(null);
-  const [loading,  setLoading]  = useState(false);
+  const { rows: prices, setRows: setPrices, loading, nextUrl, loadMore, failed } =
+    useAdminTable('/admin/prices/');
+  const [cropsFailed, setCropsFailed] = useState(false);
   const [showForm, setShowForm] = useState(false);
   const [crops,    setCrops]    = useState([]);
   const [form,     setForm]     = useState({ crop_id: '', date: '', min_price: '', max_price: '' });
@@ -575,28 +605,11 @@ function PricesTab({ t }) {
 
   useEffect(() => {
     const controller = new AbortController();
-    setLoading(true);
-    Promise.all([
-      api.get('/admin/prices/', { signal: controller.signal }),
-      api.get('/crops/',        { signal: controller.signal }),
-    ]).then(([pr, cr]) => {
-      setPrices(pr.data.results);
-      setNextUrl(pr.data.next);
-      setCrops(cr.data.results || cr.data);
-    }).catch(() => {}).finally(() => setLoading(false));
+    api.get('/crops/', { signal: controller.signal })
+      .then(({ data }) => { if (!controller.signal.aborted) setCrops(data.results || data); })
+      .catch(() => { if (!controller.signal.aborted) setCropsFailed(true); });
     return () => controller.abort();
   }, []);
-
-  const loadMore = async () => {
-    if (!nextUrl) return;
-    setLoading(true);
-    try {
-      const r = await api.get(nextUrl);
-      setPrices(prev => [...prev, ...r.data.results]);
-      setNextUrl(r.data.next);
-    } catch {}
-    setLoading(false);
-  };
 
   const handleAdd = async (e) => {
     e.preventDefault();
@@ -609,7 +622,7 @@ function PricesTab({ t }) {
       setForm({ crop_id: '', date: '', min_price: '', max_price: '' });
       setShowForm(false);
     } catch (err) {
-      setMsg(err.response?.data?.detail || 'Error');
+      setMsg(t(errorKey(err)));
     }
     setSaving(false);
   };
@@ -618,6 +631,7 @@ function PricesTab({ t }) {
 
   return (
     <div>
+      {cropsFailed && <RequestError />}
       <div className="flex items-center justify-between mb-4">
         <h2 className="text-lg font-bold text-gray-900">{t('admin.tab_prices')}</h2>
         <button
@@ -669,9 +683,10 @@ function PricesTab({ t }) {
         </form>
       )}
 
+      {failed && <RequestError />}
       <Table
         headers={[t('admin.crop'), t('admin.date'), t('admin.min'), t('admin.max'), t('admin.avg'), t('admin.source')]}
-        empty={prices.length === 0 && !loading ? t('admin.no_data') : null}
+        empty={prices.length === 0 && !loading && !failed ? t('admin.no_data') : null}
       >
         {prices.map(p => (
           <tr key={p.id} className="border-b border-gray-50 hover:bg-gray-50 transition-colors">
@@ -695,40 +710,14 @@ function PricesTab({ t }) {
 // ── ScraperTab ────────────────────────────────────────────────────────────────
 
 function ScraperTab({ t }) {
-  const [logs,     setLogs]     = useState([]);
-  const [nextUrl,  setNextUrl]  = useState(null);
-  const [loading,  setLoading]  = useState(false);
+  const { rows: logs, firstRows, loading, nextUrl, loadMore, failed, reload } =
+    useAdminTable('/admin/scraper/logs/');
   const [running,  setRunning]  = useState(false);
   const [msg,      setMsg]      = useState('');
-  const [runsToday, setRunsToday] = useState(0);
-
-  const fetchLogs = async () => {
-    setLoading(true);
-    try {
-      const r = await api.get('/admin/scraper/logs/');
-      setLogs(r.data.results);
-      setNextUrl(r.data.next);
-      const today = new Date().toISOString().slice(0, 10);
-      const todayCount = r.data.results.filter(
-        l => l.triggered_by !== 'scheduler' && l.started_at?.startsWith(today)
-      ).length;
-      setRunsToday(todayCount);
-    } catch {}
-    setLoading(false);
-  };
-
-  useEffect(() => { fetchLogs(); }, []);
-
-  const loadMore = async () => {
-    if (!nextUrl) return;
-    setLoading(true);
-    try {
-      const r = await api.get(nextUrl);
-      setLogs(prev => [...prev, ...r.data.results]);
-      setNextUrl(r.data.next);
-    } catch {}
-    setLoading(false);
-  };
+  const today = new Date().toISOString().slice(0, 10);
+  const runsToday = firstRows.filter(
+    log => log.triggered_by !== 'scheduler' && log.started_at?.startsWith(today)
+  ).length;
 
   const handleRun = async () => {
     setRunning(true);
@@ -736,9 +725,9 @@ function ScraperTab({ t }) {
     try {
       await api.post('/admin/scraper/run/');
       setMsg(t('admin.scraper_started'));
-      setTimeout(fetchLogs, 1000);
+      setTimeout(reload, 1000);
     } catch (err) {
-      setMsg(err.response?.data?.detail || t('admin.scraper_limit'));
+      setMsg(t(err.response?.status === 429 ? 'admin.scraper_limit' : errorKey(err)));
     }
     setRunning(false);
   };
@@ -787,9 +776,10 @@ function ScraperTab({ t }) {
       )}
 
       <h3 className="text-base font-semibold text-gray-800 mb-3">{t('admin.logs_title')}</h3>
+      {failed && <RequestError />}
       <Table
         headers={[t('admin.status'), t('admin.triggered_by'), t('admin.fetched'), t('admin.saved'), t('admin.unmatched'), t('admin.started_at'), t('admin.duration')]}
-        empty={logs.length === 0 && !loading ? t('admin.no_logs') : null}
+        empty={logs.length === 0 && !loading && !failed ? t('admin.no_logs') : null}
       >
         {logs.map(log => (
           <tr key={log.id} className="border-b border-gray-50 hover:bg-gray-50 transition-colors">
@@ -816,20 +806,27 @@ function ScraperTab({ t }) {
 export default function AdminPanelPage() {
   const { t } = useLanguage();
   const [tab,          setTab]          = useState('overview');
-  const [pendingCount, setPendingCount] = useState(0);
+  const [stats, setStats] = useState(null);
+  const [statsFailed, setStatsFailed] = useState(false);
+  const pendingCount = stats?.pending_verifications || 0;
+  const [statsRevision, setStatsRevision] = useState(0);
 
-  // Fetch pending verification count for badge
+  // One request supplies both the overview and the pending verification badge.
   useEffect(() => {
     const controller = new AbortController();
     api.get('/admin/stats/', { signal: controller.signal })
-      .then(r => setPendingCount(r.data.pending_verifications || 0))
-      .catch(() => {});
+      .then(({ data }) => {
+        if (controller.signal.aborted) return;
+        setStats(data);
+        setStatsFailed(false);
+      })
+      .catch(() => { if (!controller.signal.aborted) setStatsFailed(true); });
     return () => controller.abort();
-  }, []);
+  }, [statsRevision]);
 
   const CONTENT = {
-    overview: <OverviewTab t={t} />,
-    users:    <UsersTab    t={t} pendingCount={pendingCount} />,
+    overview: <OverviewTab t={t} stats={stats} failed={statsFailed} />,
+    users:    <UsersTab    t={t} pendingCount={pendingCount} refreshStats={() => setStatsRevision(n => n + 1)} />,
     listings: <ListingsTab t={t} />,
     orders:   <OrdersTab   t={t} />,
     prices:   <PricesTab   t={t} />,
@@ -862,7 +859,10 @@ export default function AdminPanelPage() {
               return (
                 <button
                   key={tabItem.key}
-                  onClick={() => setTab(tabItem.key)}
+                  onClick={() => {
+                    if (!active && tabItem.key === 'overview') setStatsRevision(n => n + 1);
+                    setTab(tabItem.key);
+                  }}
                   className="flex items-center gap-2.5 px-3 py-2.5 rounded-xl text-sm font-medium transition-all whitespace-nowrap text-left w-full"
                   style={active ? {
                     backgroundColor: `${GREEN}12`,

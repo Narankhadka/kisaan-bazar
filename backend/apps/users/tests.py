@@ -1,5 +1,8 @@
 import datetime
 from io import BytesIO
+from unittest.mock import patch
+
+from django.core.cache import cache
 
 from django.core.files.uploadedfile import SimpleUploadedFile
 from django.test import TestCase
@@ -95,7 +98,7 @@ class UserRegistrationTest(TestCase):
         self.assertEqual(resp.status_code, status.HTTP_400_BAD_REQUEST)
 
     def test_invalid_role_value_rejected(self):
-        """Role must be FARMER, BUYER, or ADMIN — anything else is invalid."""
+        """Unknown registration roles must be rejected."""
         resp = _reg(self.client, role="WHOLESALER")
         self.assertEqual(resp.status_code, status.HTTP_400_BAD_REQUEST)
         self.assertIn("role", resp.data)
@@ -353,6 +356,7 @@ from django.test.utils import override_settings
 _DUMMY_CACHE = {
     "default": {
         "BACKEND": "django.core.cache.backends.locmem.LocMemCache",
+        "LOCATION": "otp-tests",
     }
 }
 
@@ -360,6 +364,10 @@ _DUMMY_CACHE = {
 @override_settings(CACHES=_DUMMY_CACHE)
 class OTPVerificationTest(TestCase):
     def setUp(self):
+        cache.clear()
+        sms = patch("apps.users.otp.send_otp_sms", return_value=True)
+        self.sms = sms.start()
+        self.addCleanup(sms.stop)
         self.client = APIClient()
         self.user = User.objects.create_user(
             username="otp_buyer", password="SecurePass1",
@@ -373,21 +381,29 @@ class OTPVerificationTest(TestCase):
         self.assertEqual(resp.status_code, status.HTTP_200_OK)
         self.assertIn("message", resp.data)
 
-    def test_send_otp_saves_otp_on_user(self):
+    def test_send_otp_stores_only_a_digest(self):
         self.client.post(reverse(SEND_OTP))
         self.user.refresh_from_db()
-        self.assertEqual(len(self.user.phone_otp), 6)
-        self.assertTrue(self.user.phone_otp.isdigit())
+        phone, code = self.sms.call_args.args
+        self.assertEqual(phone, self.user.phone)
+        self.assertRegex(code, r"^[0-9]{6}$")
+        self.assertEqual(self.user.phone_otp, "")
+        digest = cache.get(f"phone-otp:{self.user.pk}")
+        self.assertTrue(digest)
+        self.assertNotEqual(digest, code)
 
-    def test_send_otp_dev_mode_true_when_sparrow_not_configured(self):
+    @override_settings(SPARROW_SMS_TOKEN="")
+    def test_send_otp_unconfigured_returns_unavailable(self):
+        from apps.alerts.sms import send_otp_sms
+        self.sms.side_effect = send_otp_sms
         resp = self.client.post(reverse(SEND_OTP))
-        self.assertEqual(resp.status_code, status.HTTP_200_OK)
-        self.assertTrue(resp.data.get("dev_mode"))
+        self.assertEqual(resp.status_code, status.HTTP_503_SERVICE_UNAVAILABLE)
+        self.assertIsNone(cache.get(f"phone-otp:{self.user.pk}"))
 
     def test_verify_otp_correct(self):
         self.client.post(reverse(SEND_OTP))
         self.user.refresh_from_db()
-        otp = self.user.phone_otp
+        otp = self.sms.call_args.args[1]
 
         resp = self.client.post(reverse(VERIFY_OTP), {"otp": otp})
         self.assertEqual(resp.status_code, status.HTTP_200_OK)
@@ -406,11 +422,10 @@ class OTPVerificationTest(TestCase):
     def test_verify_otp_expired_returns_400(self):
         self.client.post(reverse(SEND_OTP))
         self.user.refresh_from_db()
-        # Backdate OTP creation time beyond 10 minutes
-        self.user.phone_otp_created_at = timezone.now() - datetime.timedelta(minutes=11)
-        self.user.save(update_fields=["phone_otp_created_at"])
-
-        resp = self.client.post(reverse(VERIFY_OTP), {"otp": self.user.phone_otp})
+        # Exercise the cache TTL without sleeping for ten minutes.
+        import time
+        with patch("time.time", return_value=time.time() + 601):
+            resp = self.client.post(reverse(VERIFY_OTP), {"otp": self.sms.call_args.args[1]})
         self.assertEqual(resp.status_code, status.HTTP_400_BAD_REQUEST)
         self.assertIn("म्याद", resp.data.get("error", ""))
 

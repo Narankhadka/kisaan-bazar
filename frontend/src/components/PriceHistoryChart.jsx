@@ -40,34 +40,33 @@ function CustomTooltip({ active, payload, label, t }) {
 
 export default function PriceHistoryChart({ cropId }) {
   const { t, lang } = useLanguage();
-  const [allData, setAllData] = useState([]);
-  const [loading, setLoading] = useState(true);
+  const [history, setHistory] = useState(null);
   const [days,    setDays]    = useState(30);
 
   useEffect(() => {
     if (!cropId) return;
-    setLoading(true);
     const controller = new AbortController();
     api.get(`/prices/history/${cropId}/`, { params: { page_size: 31 }, signal: controller.signal })
       .then(({ data: res }) => {
         const rows = res.results ?? (Array.isArray(res) ? res : []);
         // backend returns descending; sort ascending for chart
         const sorted = [...rows].sort((a, b) => a.date.localeCompare(b.date));
-        setAllData(sorted);
+        if (!controller.signal.aborted) setHistory({ cropId, rows: sorted });
       })
-      .catch(() => setAllData([]))
-      .finally(() => setLoading(false));
+      .catch(() => {
+        if (!controller.signal.aborted) setHistory({ cropId, rows: [], error: true });
+      });
     return () => controller.abort();
   }, [cropId]);
 
-  if (loading) return <ChartSkeleton />;
+  if (cropId && history?.cropId !== cropId) return <ChartSkeleton />;
 
-  const filtered = allData.slice(-days);
+  const filtered = cropId ? history.rows.slice(-days) : [];
 
   if (filtered.length === 0) {
     return (
       <div className="text-center py-10">
-        <p className="text-sm text-gray-400">{t('chart.empty')}</p>
+        <p className="text-sm text-gray-400">{t(cropId && history.error ? 'request.load_failed' : 'chart.empty')}</p>
       </div>
     );
   }

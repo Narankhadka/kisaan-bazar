@@ -1,7 +1,9 @@
 import { lazy, Suspense, useEffect } from 'react';
 import { BrowserRouter, Routes, Route, Navigate, useLocation, Link, useNavigate } from 'react-router-dom';
-import { AuthProvider, useAuth } from './context/AuthContext';
-import { LanguageProvider, useLanguage } from './context/LanguageContext';
+import { AuthProvider } from './context/AuthProvider';
+import { useAuth } from './context/AuthContext';
+import { LanguageProvider } from './context/LanguageProvider';
+import { useLanguage } from './context/LanguageContext';
 import BottomNav from './components/BottomNav';
 import TopNav from './components/TopNav';
 import Footer from './components/Footer';
@@ -109,8 +111,8 @@ function Layout({ children }) {
   );
 }
 
-function ProtectedRoute({ children, role = null }) {
-  const { user, loading } = useAuth();
+function ProtectedRoute({ children, role = null, allowRecovery = false }) {
+  const { user, loading, recovery } = useAuth();
 
   if (loading) {
     return (
@@ -120,6 +122,7 @@ function ProtectedRoute({ children, role = null }) {
     );
   }
 
+  if (allowRecovery && recovery) return children;
   if (!user) return <Navigate to="/login" replace />;
 
   if (role && user.role !== role) {
@@ -150,7 +153,7 @@ export default function App() {
               <Route path="/login"    element={<LoginPage />} />
               <Route path="/register" element={<RegisterPage />} />
               <Route path="/verify-phone" element={
-                <ProtectedRoute><VerifyPhonePage /></ProtectedRoute>
+                <ProtectedRoute allowRecovery><VerifyPhonePage /></ProtectedRoute>
               } />
               <Route path="/payment/success" element={<PaymentSuccessPage />} />
               <Route path="/payment/failure" element={<PaymentFailurePage />} />

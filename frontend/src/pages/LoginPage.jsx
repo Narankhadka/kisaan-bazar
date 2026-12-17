@@ -1,8 +1,8 @@
+import { errorKey, safeNext } from '../api/feedback';
 import { useState } from 'react';
 import { useNavigate, Link, useSearchParams } from 'react-router-dom';
 import { useAuth } from '../context/AuthContext';
 import { useLanguage } from '../context/LanguageContext';
-import api from '../api/axios';
 
 const INPUT = 'w-full border border-gray-300 rounded-xl px-4 py-3 text-sm focus:outline-none focus:border-green-600 focus:ring-2 focus:ring-green-100 transition-colors';
 
@@ -26,7 +26,7 @@ function EyeIcon({ open }) {
 }
 
 export default function LoginPage() {
-  const { login } = useAuth();
+  const { login, notice, loading: restoring } = useAuth();
   const navigate = useNavigate();
   const { t } = useLanguage();
   const [searchParams] = useSearchParams();
@@ -34,17 +34,17 @@ export default function LoginPage() {
   const [loading, setLoading]           = useState(false);
   const [error, setError]               = useState('');
   const [pendingVerification, setPendingVerification] = useState(false);
-  const [phoneNotVerified, setPhoneNotVerified] = useState(false);
   const [showPassword, setShowPassword] = useState(false);
 
   const set = (k, v) => setForm(f => ({ ...f, [k]: v }));
 
   const handleLogin = async (e) => {
     e.preventDefault();
-    setLoading(true); setError(''); setPendingVerification(false); setPhoneNotVerified(false);
+    setLoading(true); setError(''); setPendingVerification(false);
     try {
       const me = await login(form.username, form.password);
-      const next = searchParams.get('next');
+      if (!me) return navigate('/verify-phone', { replace: true });
+      const next = safeNext(searchParams.get('next'));
       if (next) {
         navigate(next);
       } else if (me.role === 'ADMIN') {
@@ -68,10 +68,10 @@ export default function LoginPage() {
     } catch (err) {
       if (err?.response?.status === 403 && err?.response?.data?.error === 'pending_verification') {
         setPendingVerification(true);
-      } else if (err?.response?.status === 403 && err?.response?.data?.error === 'phone_not_verified') {
-        setPhoneNotVerified(true);
       } else {
-        setError(t('login.err_creds'));
+        const status = err.response?.status;
+        const limited = status === 403 && typeof err.response.data === 'string';
+        setError(t(status === 401 ? 'login.err_creds' : limited ? 'auth.limit' : errorKey(err)));
       }
     } finally {
       setLoading(false);
@@ -161,18 +161,8 @@ export default function LoginPage() {
                   <p className="text-orange-600">{t('login.pending_verification_msg')}</p>
                 </div>
               )}
-              {phoneNotVerified && (
-                <div className="bg-orange-50 border border-orange-300 rounded-xl px-4 py-3 text-sm">
-                  <p className="font-bold text-orange-700 mb-1">{t('login.phone_not_verified_title')}</p>
-                  <p className="text-orange-600 mb-2">{t('login.phone_not_verified_msg')}</p>
-                  <Link
-                    to="/verify-phone"
-                    className="inline-block text-xs font-bold text-white px-3 py-1.5 rounded-lg"
-                    style={{ backgroundColor: '#f97316' }}
-                  >
-                    {t('login.verify_phone_btn')}
-                  </Link>
-                </div>
+              {notice && !loading && (
+                <p role="status" className="text-sm text-gray-700">{t(notice)}</p>
               )}
               {error && (
                 <div className="bg-red-50 border border-red-200 rounded-xl px-4 py-2.5 text-red-600 text-sm">
@@ -180,7 +170,7 @@ export default function LoginPage() {
                 </div>
               )}
               <button
-                type="submit" disabled={loading}
+                type="submit" disabled={loading || restoring}
                 className="w-full py-3.5 rounded-xl text-white font-bold text-sm disabled:opacity-50 hover:opacity-90 active:opacity-80 transition-opacity cursor-pointer"
                 style={{ backgroundColor: '#1a6b2e', minHeight: '48px' }}
               >

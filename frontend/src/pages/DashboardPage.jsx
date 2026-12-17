@@ -1,3 +1,6 @@
+import { useOrderStatus } from '../api/useOrderStatus';
+import { canAccept, displayNumber, displayTotal, listingForm, listingChanges } from '../utils/orders';
+import { errorKey } from '../api/feedback';
 import { useState, useEffect } from 'react';
 import { useNavigate } from 'react-router-dom';
 import { LineChart, Line, ResponsiveContainer } from 'recharts';
@@ -233,33 +236,51 @@ function ConfirmDialog({ message, onConfirm, onCancel, confirmColor = GREEN }) {
 // ─── Listing Form Modal ───────────────────────────────────────────────────
 function ListingModal({ listing, crops, onClose, onSaved }) {
   const { t } = useLanguage();
-  const [form, setForm] = useState({
-    crop_id:      listing?.crop?.id  ?? listing?.crop ?? '',
-    quantity_kg:  listing?.quantity_kg  ?? '',
-    asking_price: listing?.asking_price ?? '',
-    district:     listing?.district     ?? '',
-    description:  listing?.description  ?? '',
-  });
+  const [original, setOriginal] = useState(listing);
+  const [form, setForm] = useState(() => listingForm(listing));
+  const [stale, setStale] = useState(false);
+  const [review, setReview] = useState(false);
   const [saving, setSaving] = useState(false);
   const [error,  setError]  = useState('');
 
   const set = (k, v) => setForm(f => ({ ...f, [k]: v }));
 
+  const reload = async () => {
+    setSaving(true);
+    try {
+      const { data } = await api.get(`/listings/${listing.id}/`);
+      setOriginal(data);
+      setForm(listingForm(data));
+      onSaved(data, true);
+      setStale(false);
+      setReview(true);
+      setError('');
+    } catch (err) {
+      setError(errorKey(err));
+    } finally {
+      setSaving(false);
+    }
+  };
+
   const handleSubmit = async (e) => {
     e.preventDefault();
-    setSaving(true); setError('');
+    if (saving || stale) return;
+    setSaving(true);
+    setReview(false);
+    setError('');
     try {
       let data;
       if (listing) {
-        ({ data } = await api.put(`/listings/${listing.id}/`, form));
+        ({ data } = await api.patch(`/listings/${listing.id}/`, listingChanges(original, form)));
       } else {
         ({ data } = await api.post('/listings/', form));
       }
       onSaved(data, !!listing);
       onClose();
     } catch (err) {
-      const d = err.response?.data;
-      setError(typeof d === 'object' ? Object.values(d).flat().join(' ') : t('dash.listing_err'));
+      const key = errorKey(err);
+      setStale(key === 'stock.stale');
+      setError(key);
     } finally {
       setSaving(false);
     }
@@ -282,7 +303,7 @@ function ListingModal({ listing, crops, onClose, onSaved }) {
           <div>
             <label className="block text-sm font-medium text-gray-700 mb-1.5">{t('dash.qty_label')}</label>
             <input
-              required type="number" min="1"
+              required type="number" min={Number(original?.quantity_kg) === 0 ? 0 : 0.01} step="0.01" max="999999.99"
               value={form.quantity_kg} onChange={e => set('quantity_kg', e.target.value)}
               placeholder="जस्तै: 100" className={INPUT}
             />
@@ -290,7 +311,7 @@ function ListingModal({ listing, crops, onClose, onSaved }) {
           <div>
             <label className="block text-sm font-medium text-gray-700 mb-1.5">{t('dash.price_label')}</label>
             <input
-              required type="number" min="1"
+              required type="number" min="0.01" step="0.01" max="999999.99"
               value={form.asking_price} onChange={e => set('asking_price', e.target.value)}
               placeholder="जस्तै: 45" className={INPUT}
             />
@@ -318,12 +339,16 @@ function ListingModal({ listing, crops, onClose, onSaved }) {
           />
         </div>
 
-        {error && (
-          <div className="bg-red-50 border border-red-200 rounded-xl px-4 py-2.5 text-red-600 text-sm">{error}</div>
+        {review && <p role="status" className="text-sm text-green-700">{t('stock.review')}</p>}
+        {error && <div role="alert" className="bg-red-50 border border-red-200 rounded-xl px-4 py-2.5 text-red-600 text-sm">{t(error)}</div>}
+        {stale && (
+          <button type="button" disabled={saving} onClick={reload} className="text-sm font-bold text-green-700 underline">
+            {t('stock.reload')}
+          </button>
         )}
 
         <button
-          type="submit" disabled={saving}
+          type="submit" disabled={saving || stale}
           className="w-full py-3 rounded-xl text-white font-bold text-sm disabled:opacity-50 hover:opacity-90 transition-opacity"
           style={{ backgroundColor: GREEN }}
         >
@@ -352,8 +377,7 @@ function AlertModal({ crops, onClose, onSaved }) {
       onSaved(data);
       onClose();
     } catch (err) {
-      const d = err.response?.data;
-      setError(typeof d === 'object' ? Object.values(d).flat().join(' ') : 'अलर्ट थप्न सकिएन।');
+      setError(t(errorKey(err)));
     } finally {
       setSaving(false);
     }
@@ -486,6 +510,7 @@ function OverviewTab({ listings, orders, loadingListings, loadingOrders }) {
                   <th className="px-4 py-2.5 font-medium">खरिदकर्ता</th>
                   <th className="px-4 py-2.5 font-medium">बाली</th>
                   <th className="px-4 py-2.5 font-medium">परिमाण</th>
+                  <th className="px-4 py-2.5 font-medium">{t('order.total')}</th>
                   <th className="px-4 py-2.5 font-medium">अवस्था</th>
                   <th className="px-4 py-2.5 font-medium">मिति</th>
                 </tr>
@@ -497,13 +522,14 @@ function OverviewTab({ listings, orders, loadingListings, loadingOrders }) {
                     <tr key={o.id} className="border-t border-gray-50 hover:bg-gray-50/50 transition-colors">
                       <td className="px-4 py-3 font-medium text-gray-700">{o.buyer_name ?? `#${o.id}`}</td>
                       <td className="px-4 py-3 text-gray-600">{o.crop_name ?? '—'}</td>
-                      <td className="px-4 py-3 text-gray-600">{parseFloat(o.quantity_kg).toFixed(0)} kg</td>
+                      <td className="px-4 py-3 text-gray-600">{displayNumber(o.quantity_kg)} kg</td>
+                      <td className="px-4 py-3 text-gray-600">{displayTotal(o, t)}</td>
                       <td className="px-4 py-3">
                         <span
                           className="px-2.5 py-0.5 rounded-full text-xs font-bold"
                           style={{ backgroundColor: s.bg, color: s.color }}
                         >
-                          {t(s.key)}
+                          {t(o.is_active ? s.key : 'order.cancelled')}
                         </span>
                       </td>
                       <td className="px-4 py-3 text-gray-400 text-xs">
@@ -587,8 +613,12 @@ function ListingsTab({ listings, setListings, loading, crops }) {
   const [confirm,     setConfirm]     = useState(null);
   const { t } = useLanguage();
 
-  const openAdd  = ()  => { setEditListing(null); setShowModal(true); };
-  const openEdit = (l) => { setEditListing(l);    setShowModal(true); };
+  const openEdit = listing => {
+    setToggleError('');
+    setEditListing(listing);
+    setShowModal(true);
+  };
+  const openAdd = () => openEdit(null);
   const closeModal = () => { setShowModal(false); setEditListing(null); };
 
   const handleSaved = (data, isEdit) => {
@@ -597,14 +627,37 @@ function ListingsTab({ listings, setListings, loading, crops }) {
     );
   };
 
-  const handleToggle = async (listing) => {
+  const [toggleError, setToggleError] = useState('');
+  const [toggling, setToggling] = useState(false);
+
+  const handleToggle = async listing => {
+    if (!listing.is_available && Number(listing.quantity_kg) <= 0) {
+      setToggleError('stock.restock');
+      return;
+    }
+    setToggling(true);
+    setToggleError('');
+    const url = `/listings/${listing.id}/`;
     try {
-      const { data } = await api.patch(`/listings/${listing.id}/`, {
+      const { data } = await api.patch(url, {
+        inventory_version: listing.inventory_version,
         is_available: !listing.is_available,
       });
-      setListings(prev => prev.map(l => l.id === listing.id ? { ...l, is_available: data.is_available } : l));
-    } catch {
-      // swallow — backend may require full PUT; silent fail
+      handleSaved(data, true);
+    } catch (err) {
+      const key = errorKey(err);
+      setToggleError(key);
+      if (key === 'stock.stale') {
+        try {
+          const { data } = await api.get(url);
+          handleSaved(data, true);
+          setToggleError('stock.review');
+        } catch {
+          setToggleError('request.load_failed');
+        }
+      }
+    } finally {
+      setToggling(false);
     }
   };
 
@@ -627,6 +680,7 @@ function ListingsTab({ listings, setListings, loading, crops }) {
         </button>
       </div>
 
+      {toggleError && <p role="alert" className="text-sm text-red-600 mb-3">{t(toggleError)}</p>}
       {loading ? (
         <div className="grid grid-cols-1 md:grid-cols-2 gap-3">
           {[...Array(4)].map((_, i) => <Skel key={i} h="h-28" />)}
@@ -659,6 +713,7 @@ function ListingsTab({ listings, setListings, loading, crops }) {
 
                 {/* Active toggle */}
                 <button
+                  disabled={toggling}
                   onClick={() => handleToggle(l)}
                   className="relative inline-flex h-6 w-11 items-center rounded-full transition-colors flex-shrink-0"
                   style={{ backgroundColor: l.is_available ? GREEN : '#d1d5db' }}
@@ -672,9 +727,9 @@ function ListingsTab({ listings, setListings, loading, crops }) {
               </div>
 
               <div className="flex items-center gap-4 text-sm mb-2">
-                <span className="text-gray-600">{parseFloat(l.quantity_kg).toFixed(0)} kg</span>
+                <span className="text-gray-600">{displayNumber(l.quantity_kg)} kg</span>
                 <span className="font-bold" style={{ color: GREEN }}>
-                  {t('currency')}{parseFloat(l.asking_price).toFixed(0)}/kg
+                  {t('currency')}{displayNumber(l.asking_price)}/kg
                 </span>
                 <span
                   className="text-xs px-2 py-0.5 rounded-full font-medium ml-auto"
@@ -734,7 +789,7 @@ function ListingsTab({ listings, setListings, loading, crops }) {
 // ═══════════════════════════════════════════════════════════════════════════
 // Tab 3: Orders
 // ═══════════════════════════════════════════════════════════════════════════
-function OrdersTab({ orders, setOrders, loading }) {
+function OrdersTab({ orders, setOrders, listings, setListings, loading }) {
   const [filter,  setFilter]  = useState('all');
   const [confirm, setConfirm] = useState(null);
   const { t } = useLanguage();
@@ -751,14 +806,11 @@ function OrdersTab({ orders, setOrders, loading }) {
     ? orders
     : orders.filter(o => o.status === filter);
 
-  const handleStatus = async (id, newStatus) => {
-    await api.patch(`/orders/${id}/status/`, { status: newStatus });
-    setOrders(prev => prev.map(o => o.id === id ? { ...o, status: newStatus } : o));
-    setConfirm(null);
-  };
+  const { busy, orderError, handleStatus } = useOrderStatus(setOrders, setListings);
 
   return (
     <div>
+      {orderError && <p role="alert" className="text-sm text-red-600">{t(orderError)}</p>}
       <h2 className="font-semibold text-gray-800 mb-4">{t('dash.orders_title')}</h2>
 
       {/* Filter chips */}
@@ -791,6 +843,7 @@ function OrdersTab({ orders, setOrders, loading }) {
         <div className="flex flex-col gap-3">
           {filtered.map(o => {
             const s = STATUS_CFG[o.status] ?? STATUS_CFG.PENDING;
+            const accept = canAccept(o, listings.find(l => l.id === o.listing));
             return (
               <div key={o.id} className="bg-white rounded-2xl border border-gray-100 shadow-sm p-4">
                 <div className="flex items-start justify-between mb-2">
@@ -798,19 +851,21 @@ function OrdersTab({ orders, setOrders, loading }) {
                     <div className="font-bold text-gray-800 text-sm">{o.crop_name ?? `#${o.id}`}</div>
                     <div className="text-xs text-gray-500 mt-0.5">
                       {o.buyer_name ?? '—'}
-                      {o.buyer_phone && <span className="ml-2"><PhoneIcon /> {o.buyer_phone}</span>}
+                      {o.is_active && ['ACCEPTED', 'COMPLETED'].includes(o.status) && o.buyer_phone &&
+                        <a href={`tel:${o.buyer_phone}`} className="ml-2"><PhoneIcon /> {o.buyer_phone}</a>}
                     </div>
                   </div>
                   <span
                     className="text-xs font-bold px-2.5 py-1 rounded-full flex-shrink-0 ml-2"
                     style={{ backgroundColor: s.bg, color: s.color }}
                   >
-                    {t(s.key)}
+                    {t(o.is_active ? s.key : 'order.cancelled')}
                   </span>
                 </div>
 
                 <div className="flex items-center gap-4 text-sm text-gray-600 mb-1">
-                  <span>{parseFloat(o.quantity_kg).toFixed(0)} kg</span>
+                  <span>{displayNumber(o.quantity_kg)} kg</span>
+                  <span>{displayTotal(o, t)}</span>
                   <span className="text-gray-400 text-xs ml-auto">
                     {new Date(o.created_at).toLocaleDateString('ne-NP')}
                   </span>
@@ -820,18 +875,23 @@ function OrdersTab({ orders, setOrders, loading }) {
                   <p className="text-xs text-gray-400 italic mt-1 mb-2">"{o.message}"</p>
                 )}
 
-                {o.status === 'PENDING' && (
+                {o.is_active && o.status === 'PENDING' && !accept && o.total_amount != null && (
+                  <p className="text-xs text-red-600">{t('stock.insufficient')}</p>
+                )}
+                {o.is_active && o.status === 'PENDING' && (
                   <div className="flex gap-2 mt-3">
                     <button
+                      disabled={busy || !accept}
                       onClick={() => setConfirm({ id: o.id, newStatus: 'ACCEPTED', msg: t('dash.accept') + '?' })}
-                      className="flex-1 py-2 rounded-xl text-white text-xs font-bold hover:opacity-90 transition-opacity"
+                      className="flex-1 py-2 rounded-xl text-white text-xs font-bold hover:opacity-90 disabled:opacity-50 transition-opacity"
                       style={{ backgroundColor: '#16a34a' }}
                     >
                       {t('dash.accept')}
                     </button>
                     <button
+                      disabled={busy}
                       onClick={() => setConfirm({ id: o.id, newStatus: 'REJECTED', msg: t('dash.reject') + '?', confirmColor: '#dc2626' })}
-                      className="flex-1 py-2 rounded-xl text-white text-xs font-bold hover:opacity-90 transition-opacity"
+                      className="flex-1 py-2 rounded-xl text-white text-xs font-bold hover:opacity-90 disabled:opacity-50 transition-opacity"
                       style={{ backgroundColor: '#dc2626' }}
                     >
                       {t('dash.reject')}
@@ -839,8 +899,9 @@ function OrdersTab({ orders, setOrders, loading }) {
                   </div>
                 )}
 
-                {o.status === 'ACCEPTED' && (
+                {o.is_active && o.status === 'ACCEPTED' && (
                   <button
+                    disabled={busy}
                     onClick={() => setConfirm({ id: o.id, newStatus: 'COMPLETED', msg: t('dash.mark_complete') + '?', confirmColor: '#2563eb' })}
                     className="w-full mt-3 py-2 rounded-xl text-white text-xs font-bold hover:opacity-90 transition-opacity"
                     style={{ backgroundColor: '#2563eb' }}
@@ -857,7 +918,10 @@ function OrdersTab({ orders, setOrders, loading }) {
       {confirm && (
         <ConfirmDialog
           message={confirm.msg}
-          onConfirm={() => handleStatus(confirm.id, confirm.newStatus)}
+          onConfirm={() => {
+            setConfirm(null);
+            handleStatus(confirm.id, confirm.newStatus);
+          }}
           onCancel={() => setConfirm(null)}
           confirmColor={confirm.confirmColor ?? GREEN}
         />
@@ -964,13 +1028,11 @@ function AlertsTab({ crops }) {
 // Tab 5: Profile
 // ═══════════════════════════════════════════════════════════════════════════
 function ProfileTab({ user: initialUser }) {
-  const [localUser, setLocalUser] = useState(initialUser);
+  const { user: localUser, updateProfile } = useAuth();
   const [editing,   setEditing]   = useState(false);
   const { t } = useLanguage();
   const [form, setForm] = useState({
-    first_name: initialUser.first_name  ?? '',
-    last_name:  initialUser.last_name   ?? '',
-    phone:      initialUser.phone       ?? '',
+    full_name:  initialUser.full_name ?? '',
     district:   initialUser.district    ?? '',
     address:    initialUser.address     ?? '',
   });
@@ -983,19 +1045,18 @@ function ProfileTab({ user: initialUser }) {
     e.preventDefault();
     setSaving(true); setError(''); setSuccess(false);
     try {
-      const { data } = await api.patch('/auth/me/', form);
-      setLocalUser(prev => ({ ...prev, ...data }));
+      const photo = e.currentTarget.elements.profile_photo.files[0];
+      await updateProfile(form, photo);
       setSuccess(true);
       setEditing(false);
     } catch (err) {
-      const d = err.response?.data;
-      setError(typeof d === 'object' ? Object.values(d).flat().join(' ') : 'अपडेट गर्न सकिएन।');
+      setError(t(errorKey(err)));
     } finally {
       setSaving(false);
     }
   };
 
-  const displayName = [localUser.first_name, localUser.last_name].filter(Boolean).join(' ') || localUser.username;
+  const displayName = localUser.full_name || localUser.username;
 
   return (
     <div className="flex flex-col gap-4 max-w-lg">
@@ -1066,19 +1127,17 @@ function ProfileTab({ user: initialUser }) {
         <div className="bg-white rounded-2xl border border-gray-100 shadow-sm p-5">
           <h3 className="font-bold text-gray-800 mb-4">प्रोफाइल अपडेट गर्नुस्</h3>
           <form onSubmit={handleSave} className="flex flex-col gap-3">
-            <div className="grid grid-cols-2 gap-3">
-              <div>
-                <label className="block text-xs font-medium text-gray-600 mb-1">पहिलो नाम</label>
-                <input value={form.first_name} onChange={e => set('first_name', e.target.value)} placeholder="पहिलो नाम" className={INPUT} />
-              </div>
-              <div>
-                <label className="block text-xs font-medium text-gray-600 mb-1">थर</label>
-                <input value={form.last_name} onChange={e => set('last_name', e.target.value)} placeholder="थर" className={INPUT} />
-              </div>
+            <div>
+              <label className="block text-xs font-medium text-gray-600 mb-1">{t('admin.full_name')}</label>
+              <input value={form.full_name} onChange={e => set('full_name', e.target.value)} className={INPUT} />
             </div>
             <div>
-              <label className="block text-xs font-medium text-gray-600 mb-1">फोन नम्बर</label>
-              <input value={form.phone} onChange={e => set('phone', e.target.value)} placeholder="९८xxxxxxxx" className={INPUT} />
+              <label className="block text-xs font-medium text-gray-600 mb-1">{t('prof.phone')}</label>
+              <input value={localUser.phone ?? ''} readOnly className={INPUT} />
+            </div>
+            <div>
+              <label className="block text-xs font-medium text-gray-600 mb-1">{t('reg.profile_photo')}</label>
+              <input name="profile_photo" type="file" accept="image/jpeg,image/png,image/webp" className={INPUT} />
             </div>
             <div>
               <label className="block text-xs font-medium text-gray-600 mb-1">जिल्ला</label>
@@ -1138,10 +1197,10 @@ export default function DashboardPage() {
   const [loadingListings, setLoadingListings] = useState(true);
   const [loadingOrders,   setLoadingOrders]   = useState(true);
 
+  const role = user?.role;
   useEffect(() => {
     if (authLoading) return;
-    if (!user) { navigate('/login'); return; }
-    if (user.role !== 'FARMER') return;
+    if (role !== 'FARMER') return;
 
     const controller = new AbortController();
     api.get('/crops/', { signal: controller.signal })
@@ -1155,7 +1214,7 @@ export default function DashboardPage() {
       .catch(() => {})
       .finally(() => setLoadingOrders(false));
     return () => controller.abort();
-  }, [user, authLoading]);
+  }, [role, authLoading, user?.id]);
 
   if (authLoading) {
     return (
@@ -1194,7 +1253,7 @@ export default function DashboardPage() {
         <div className="max-w-screen-xl mx-auto px-4 md:px-8 pt-6 pb-5">
           <h1 className="text-xl font-bold">{t('dash.farmer_title')}</h1>
           <p className="text-green-200 text-sm mt-0.5">
-            {t('dash.hello')}, {user.first_name || user.username}
+            {t('dash.hello')}, {user.full_name || user.username}
           </p>
         </div>
       </div>
@@ -1262,6 +1321,8 @@ export default function DashboardPage() {
               <OrdersTab
                 orders={orders}
                 setOrders={setOrders}
+                listings={listings}
+                setListings={setListings}
                 loading={loadingOrders}
               />
             )}

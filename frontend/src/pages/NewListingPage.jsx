@@ -1,3 +1,5 @@
+import { useLanguage } from '../context/LanguageContext';
+import { errorKey } from '../api/feedback';
 import { useState, useEffect } from 'react';
 import { useNavigate } from 'react-router-dom';
 import api from '../api/axios';
@@ -8,6 +10,7 @@ import { stripHtml } from '../utils/searchUtils';
 const INPUT = 'w-full border border-gray-300 rounded-xl px-4 py-3 text-sm focus:outline-none focus:border-green-600 focus:ring-2 focus:ring-green-100 transition-colors';
 
 export default function NewListingPage() {
+  const { t } = useLanguage();
   const { user } = useAuth();
   const navigate = useNavigate();
   const [crops, setCrops]           = useState([]);
@@ -18,10 +21,16 @@ export default function NewListingPage() {
   const [error, setError]           = useState('');
 
   useEffect(() => {
-    if (user && user.role !== 'FARMER') navigate('/');
-    if (!user) navigate('/login');
-    api.get('/crops/').then(({ data }) => setCrops(data.results || []));
-  }, [user]);
+    if (!user) { navigate('/login'); return; }
+    if (user.role !== 'FARMER') { navigate('/'); return; }
+    const controller = new AbortController();
+    api.get('/crops/', { signal: controller.signal })
+      .then(({ data }) => setCrops(data.results || []))
+      .catch(() => {
+        if (!controller.signal.aborted) setError('request.load_failed');
+      });
+    return () => controller.abort();
+  }, [user, navigate]);
 
   const set = (k, v) => setForm(f => ({ ...f, [k]: v }));
 
@@ -33,8 +42,7 @@ export default function NewListingPage() {
       await api.post('/listings/', form);
       navigate('/profile');
     } catch (err) {
-      const d = err.response?.data;
-      setError(typeof d === 'object' ? Object.values(d).flat().join(' ') : 'बाली थप्न सकिएन। पुनः प्रयास गर्नुस्।');
+      setError(errorKey(err));
     } finally {
       setSubmitting(false);
     }
@@ -81,7 +89,7 @@ export default function NewListingPage() {
           <div>
             <label className="block text-sm font-medium text-gray-700 mb-1.5">परिमाण (kg) *</label>
             <input
-              required type="number" min="1"
+              required type="number" min="0.01" step="0.01" max="999999.99"
               value={form.quantity_kg}
               onChange={e => set('quantity_kg', e.target.value)}
               placeholder="जस्तै: 100"
@@ -91,7 +99,7 @@ export default function NewListingPage() {
           <div>
             <label className="block text-sm font-medium text-gray-700 mb-1.5">मूल्य (रु./kg) *</label>
             <input
-              required type="number" min="1"
+              required type="number" min="0.01" step="0.01" max="999999.99"
               value={form.asking_price}
               onChange={e => set('asking_price', e.target.value)}
               placeholder="जस्तै: 45"
@@ -133,7 +141,7 @@ export default function NewListingPage() {
 
         {error && (
           <div className="bg-red-50 border border-red-200 rounded-xl px-4 py-2.5 text-red-600 text-sm">
-            {error}
+            {t(error)}
           </div>
         )}
 

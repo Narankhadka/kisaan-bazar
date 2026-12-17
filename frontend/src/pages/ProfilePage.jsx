@@ -1,3 +1,6 @@
+import { useOrderStatus } from '../api/useOrderStatus';
+import { canAccept, displayNumber, displayTotal } from '../utils/orders';
+import { errorKey } from '../api/feedback';
 import { useState, useEffect } from 'react';
 import { useNavigate, Link } from 'react-router-dom';
 import api from '../api/axios';
@@ -36,8 +39,7 @@ function AlertSection({ crops, t }) {
       setAlerts(prev => [data, ...prev]);
       setForm({ crop: '', threshold_price: '', condition: 'BELOW', via_sms: true });
     } catch (err) {
-      const d = err.response?.data;
-      setError(typeof d === 'object' ? Object.values(d).flat().join(' ') : t('prof.no_alerts'));
+      setError(t(errorKey(err)));
     } finally {
       setSaving(false);
     }
@@ -150,16 +152,14 @@ function MyOrders({ t }) {
     return () => controller.abort();
   }, []);
 
-  const handleStatus = async (id, newStatus) => {
-    await api.patch(`/orders/${id}/status/`, { status: newStatus });
-    setOrders(prev => prev.map(o => o.id === id ? { ...o, status: newStatus } : o));
-  };
+  const { busy, orderError, handleStatus } = useOrderStatus(setOrders);
 
   if (loading) return <Spinner size={6} />;
-  if (orders.length === 0) return <p className="text-sm text-gray-400 text-center py-4">{t('prof.no_orders')}</p>;
+  if (!orderError && orders.length === 0) return <p className="text-sm text-gray-400 text-center py-4">{t('prof.no_orders')}</p>;
 
   return (
     <div className="flex flex-col gap-3">
+      {orderError && <p role="alert" className="text-sm text-red-600">{t(orderError)}</p>}
       {orders.map(o => {
         const s = STATUS_LABELS[o.status] || STATUS_LABELS.PENDING;
         return (
@@ -167,23 +167,31 @@ function MyOrders({ t }) {
             <div className="flex items-start justify-between mb-1">
               <div>
                 <span className="font-medium text-sm">{o.crop_name || `#${o.id}`}</span>
-                <div className="text-xs text-gray-500">{parseFloat(o.quantity_kg).toFixed(0)} kg</div>
+                <div className="text-xs text-gray-500">{displayNumber(o.quantity_kg)} kg · {displayTotal(o, t)}</div>
               </div>
               <span className="text-xs font-bold px-2 py-1 rounded-full text-white" style={{ backgroundColor: s.color }}>
-                {lang === 'en' ? s.en : s.ne}
+                {!o.is_active ? t('order.cancelled') : lang === 'en' ? s.en : s.ne}
               </span>
             </div>
+            {user?.role === 'FARMER' && o.is_active && o.status === 'ACCEPTED' && (
+              <button disabled={busy} onClick={() => handleStatus(o.id, 'COMPLETED')}
+                className="w-full mt-2 py-1.5 rounded-xl text-xs font-bold text-white bg-blue-600">
+                {t('dash.mark_complete')}
+              </button>
+            )}
             {o.message && <p className="text-xs text-gray-500 italic mb-2">"{o.message}"</p>}
-            {user?.role === 'FARMER' && o.status === 'PENDING' && (
+            {user?.role === 'FARMER' && o.is_active && o.status === 'PENDING' && (
               <div className="flex gap-2 mt-2">
                 <button
+                  disabled={busy || !canAccept(o)}
                   onClick={() => handleStatus(o.id, 'ACCEPTED')}
-                  className="flex-1 py-1.5 rounded-xl text-xs font-bold text-white"
+                  className="flex-1 py-1.5 rounded-xl text-xs font-bold text-white disabled:opacity-50"
                   style={{ backgroundColor: '#16a34a' }}
                 >{t('prof.accept')}</button>
                 <button
+                  disabled={busy}
                   onClick={() => handleStatus(o.id, 'REJECTED')}
-                  className="flex-1 py-1.5 rounded-xl text-xs font-bold text-white"
+                  className="flex-1 py-1.5 rounded-xl text-xs font-bold text-white disabled:opacity-50"
                   style={{ backgroundColor: '#dc2626' }}
                 >{t('prof.reject')}</button>
               </div>
@@ -223,7 +231,7 @@ function MyListings({ t }) {
           <div>
             <span className="font-medium text-sm">{l.crop?.name_nepali || l.crop}</span>
             <div className="text-xs text-gray-500">
-              {parseFloat(l.quantity_kg).toFixed(0)} kg · रु.{parseFloat(l.asking_price).toFixed(0)}/kg · {l.district}
+              {displayNumber(l.quantity_kg)} kg · रु.{displayNumber(l.asking_price)}/kg · {l.district}
             </div>
           </div>
           <button onClick={() => handleDelete(l.id)} className="text-red-400 text-sm px-2 py-1">🗑️</button>
@@ -247,7 +255,7 @@ export default function ProfilePage() {
       .then(({ data }) => setCrops(data.results || []))
       .catch(() => {});
     return () => controller.abort();
-  }, [user]);
+  }, [user, navigate]);
 
   const handleLogout = () => { logout(); navigate('/login'); };
 

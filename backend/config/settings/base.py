@@ -83,23 +83,15 @@ DATABASES = {
     "default": env.db("DATABASE_URL")
 }
 
-# Cache — Redis for app data; locmem for rate limiting (works without Redis in tests)
+# Shared counters and expiring phone challenges across all production workers.
 CACHES = {
     "default": {
         "BACKEND": "django_redis.cache.RedisCache",
         "LOCATION": env("REDIS_URL"),
-        "OPTIONS": {
-            "CLIENT_CLASS": "django_redis.client.DefaultClient",
-        },
-    },
-    "ratelimit": {
-        "BACKEND": "django.core.cache.backends.locmem.LocMemCache",
-        "LOCATION": "ratelimit",
+        "OPTIONS": {"CLIENT_CLASS": "django_redis.client.DefaultClient"},
     },
 }
-
-# django-ratelimit uses the "ratelimit" cache so it never touches Redis
-RATELIMIT_USE_CACHE = "ratelimit"
+RATELIMIT_USE_CACHE = "default"
 
 # Password validation
 AUTH_PASSWORD_VALIDATORS = [
@@ -131,7 +123,7 @@ DEFAULT_AUTO_FIELD = "django.db.models.BigAutoField"
 # REST Framework
 REST_FRAMEWORK = {
     "DEFAULT_AUTHENTICATION_CLASSES": (
-        "rest_framework_simplejwt.authentication.JWTAuthentication",
+        "apps.users.authentication.EligibleJWTAuthentication",
     ),
     "DEFAULT_PERMISSION_CLASSES": (
         "rest_framework.permissions.IsAuthenticated",
@@ -152,6 +144,7 @@ SIMPLE_JWT = {
     "ROTATE_REFRESH_TOKENS": True,
     "BLACKLIST_AFTER_ROTATION": True,
     "UPDATE_LAST_LOGIN": False,
+    "CHECK_REVOKE_TOKEN": True,
 }
 
 # Security headers (safe in all environments)
@@ -171,10 +164,3 @@ SPARROW_SMS_TOKEN = env("SPARROW_SMS_TOKEN")
 
 # Kalimati scraper
 KALIMATI_URL = env("KALIMATI_URL")
-
-# eSewa Payment
-ESEWA_MERCHANT_ID  = env("ESEWA_MERCHANT_ID",  default="EPAYTEST")
-ESEWA_SECRET_KEY   = env("ESEWA_SECRET_KEY",   default="8gBm/:&EnhH.1[L")
-ESEWA_URL          = env("ESEWA_URL",          default="https://rc-epay.esewa.com.np")
-ESEWA_SUCCESS_URL  = env("ESEWA_SUCCESS_URL",  default="http://localhost:5173/payment/success")
-ESEWA_FAILURE_URL  = env("ESEWA_FAILURE_URL",  default="http://localhost:5173/payment/failure")

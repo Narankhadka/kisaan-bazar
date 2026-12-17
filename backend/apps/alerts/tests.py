@@ -297,7 +297,7 @@ class TestSMSEndpointTest(TestCase):
 
     def setUp(self):
         self.client = APIClient()
-        self.admin  = _make_user("admin_user",  is_staff=True)
+        self.admin  = _make_user("admin_user", role="ADMIN", is_staff=True)
         self.farmer = _make_user("farmer_user", phone="9800000002")
 
     def test_non_admin_gets_403(self):

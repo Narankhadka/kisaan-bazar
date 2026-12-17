@@ -1,12 +1,16 @@
 """
 Admin-only API views for KisanBazar admin panel.
-All endpoints require IsAdmin permission (role == 'ADMIN').
+All endpoints require IsAdmin permission.
 """
 import threading
+from pathlib import Path
 
+from django.db import transaction
 from django.db.models import Q
+from django.http import FileResponse, Http404
+from django.shortcuts import get_object_or_404
 from django.utils import timezone
-from rest_framework import permissions, status
+from rest_framework import status
 from rest_framework.generics import ListAPIView
 from rest_framework.response import Response
 from rest_framework.views import APIView
@@ -19,15 +23,9 @@ from apps.prices.models import DailyPrice
 from apps.prices.serializers import DailyPriceSerializer
 from apps.scraper.models import ScraperLog
 from apps.users.models import User
-from apps.users.serializers import AdminUserSerializer, UserSerializer
+from apps.users.permissions import IsAdmin
+from apps.users.serializers import AdminUserSerializer
 from config.pagination import FlexiblePageNumberPagination
-
-
-# ── Permission ────────────────────────────────────────────────────────────────
-
-class IsAdmin(permissions.BasePermission):
-    def has_permission(self, request, view):
-        return request.user.is_authenticated and request.user.role == 'ADMIN'
 
 
 # ── 1. Overview stats ─────────────────────────────────────────────────────────
@@ -45,7 +43,7 @@ class AdminStatsView(APIView):
             'total_listings':           Listing.objects.filter(is_active=True).count(),
             'total_orders':             Order.objects.count(),
             'today_prices':             DailyPrice.objects.filter(date=today).count(),
-            'pending_orders':           Order.objects.filter(status='PENDING').count(),
+            'pending_orders':           Order.objects.filter(status='PENDING', is_active=True).count(),
             'pending_verifications':    User.objects.filter(role='FARMER', is_id_verified=False).count(),
         })
 
@@ -76,21 +74,43 @@ class AdminUserListView(ListAPIView):
         return qs
 
 
+class AdminDocumentView(APIView):
+    permission_classes = (IsAdmin,)
+
+    def get(self, request, pk, side):
+        user = get_object_or_404(User, pk=pk)
+        photo = {"front": user.id_front_photo, "back": user.id_back_photo}.get(side)
+        if not photo:
+            raise Http404
+        try:
+            response = FileResponse(photo.open("rb"), filename=f"id-{side}{Path(photo.name).suffix}")
+        except FileNotFoundError:
+            raise Http404
+        response["Cache-Control"] = "private, no-store"
+        return response
+
+
 class AdminUserVerifyView(APIView):
     """PATCH /api/admin/users/<pk>/verify/ — set is_id_verified; send email on approval"""
     permission_classes = (IsAdmin,)
 
     def patch(self, request, pk):
         try:
-            user = User.objects.get(pk=pk)
+            user = User.objects.get(pk=pk, role=User.Role.FARMER)
         except User.DoesNotExist:
             return Response({'detail': 'User not found.'}, status=status.HTTP_404_NOT_FOUND)
 
-        action = request.data.get('action', 'verify')   # 'verify' or 'reject'
-        if action == 'verify':
-            user.is_id_verified = True
+        data = request.data
+        if isinstance(data, dict) and set(data) == {"action"}:
+            action = data["action"]
+        elif isinstance(data, dict) and set(data) == {"is_id_verified"} and data["is_id_verified"] is False:
+            # Existing admin rejection button sends a JSON boolean.
+            action = "reject"
         else:
-            user.is_id_verified = False
+            action = None
+        if action not in ("verify", "reject"):
+            return Response({"action": "Choose verify or reject."}, status=status.HTTP_400_BAD_REQUEST)
+        user.is_id_verified = action == "verify"
         user.save(update_fields=['is_id_verified'])
 
         if action == 'verify' and user.email:
@@ -131,15 +151,19 @@ class AdminListingListView(ListAPIView):
 
 
 class AdminListingDeleteView(APIView):
-    """DELETE /api/admin/listings/<pk>/ — hard delete"""
+    """Archive listings with order history. Remove unused listings as before."""
     permission_classes = (IsAdmin,)
 
+    @transaction.atomic
     def delete(self, request, pk):
         try:
-            listing = Listing.objects.get(pk=pk)
+            listing = Listing.objects.select_for_update().get(pk=pk)
         except Listing.DoesNotExist:
             return Response({'detail': 'Listing not found.'}, status=status.HTTP_404_NOT_FOUND)
-        listing.delete()
+        if listing.orders.exists():
+            listing.deactivate()
+        else:
+            listing.delete()
         return Response(status=status.HTTP_204_NO_CONTENT)
 
 

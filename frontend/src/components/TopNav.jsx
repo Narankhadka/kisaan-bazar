@@ -7,7 +7,7 @@ const ORANGE = '#f97316';
 
 export default function TopNav() {
   const { pathname } = useLocation();
-  const { user, logout } = useAuth();
+  const { user } = useAuth();
   const { lang, setLang, t } = useLanguage();
 
   const navLinks = [

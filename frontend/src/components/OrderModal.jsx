@@ -1,3 +1,5 @@
+import { displayNumber } from '../utils/orders';
+import { errorKey } from '../api/feedback';
 import { useState, useEffect } from 'react';
 import api from '../api/axios';
 import { useAuth } from '../context/AuthContext';
@@ -47,7 +49,7 @@ export default function OrderModal({ listing, onClose }) {
       setVisible(false);
       setTimeout(() => onClose(true), 200);
     } catch (err) {
-      setError(err.response?.data?.detail || t('order.err'));
+      setError(t(errorKey(err)));
     } finally {
       setSubmitting(false);
     }
@@ -76,10 +78,10 @@ export default function OrderModal({ listing, onClose }) {
         </div>
 
         <div className="bg-gray-50 rounded-xl p-3 mb-4 text-sm text-gray-600">
-          <div>{t('order.farmer')} <strong>{listing.farmer_name || listing.farmer}</strong></div>
+          <div>{t('order.farmer')} <strong>{listing.farmer_name || '—'}</strong></div>
           <div>{t('order.district')} {listing.district}</div>
-          <div>{t('order.price')} <strong style={{ color: '#1a6b2e' }}>{t('currency')}{parseFloat(listing.asking_price).toFixed(0)}/kg</strong></div>
-          <div>{t('order.available')} {parseFloat(listing.quantity_kg).toFixed(0)} kg</div>
+          <div>{t('order.price')} <strong style={{ color: '#1a6b2e' }}>{t('currency')}{displayNumber(listing.asking_price)}/kg</strong></div>
+          <div>{t('order.available')} {displayNumber(listing.quantity_kg)} kg</div>
         </div>
 
         <form onSubmit={handleSubmit} className="flex flex-col gap-3">
@@ -87,7 +89,7 @@ export default function OrderModal({ listing, onClose }) {
             <label className="text-sm font-medium text-gray-700 block mb-1">{t('order.quantity')}</label>
             <input
               type="number"
-              min="1"
+              min="0.01" step="0.01"
               max={listing.quantity_kg}
               value={qty}
               onChange={e => setQty(e.target.value)}
