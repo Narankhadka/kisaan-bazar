@@ -1,8 +1,12 @@
 import os
 import sys
+from django.conf import settings
 
 from django.apps import AppConfig
 
+def ready(self):
+    if getattr(settings, "DEMO_MODE", False):
+        return
 
 class ScraperConfig(AppConfig):
     default_auto_field = "django.db.models.BigAutoField"

@@ -1,0 +1,58 @@
+services:
+  - type: web
+    name: kisanbazar
+    runtime: python
+    plan: free
+    region: singapore
+    branch: deploy/render-demo
+    autoDeployTrigger: "off"
+
+    buildCommand: >-
+      python -m pip install -r backend/requirements.txt &&
+      npm --prefix frontend ci --include=dev &&
+      npm --prefix frontend run build &&
+      python backend/manage.py collectstatic --noinput
+
+    startCommand: >-
+      cd backend &&
+      python manage.py migrate --noinput &&
+      python manage.py seed_crops &&
+      exec python -m gunicorn config.wsgi:application --bind 0.0.0.0:$PORT --workers 1 --threads 2
+
+    healthCheckPath: /
+
+    envVars:
+      - key: PYTHON_VERSION
+        value: "3.12.16"
+
+      - key: NODE_VERSION
+        value: "24.22.3"
+
+      - key: DJANGO_SETTINGS_MODULE
+        value: config.settings.demo
+
+      - key: SECRET_KEY
+        generateValue: true
+
+      - key: DATABASE_URL
+        fromDatabase:
+          name: kisanbazar-db
+          property: connectionString
+
+      - key: REDIS_URL
+        fromService:
+          type: keyvalue
+          name: kisanbazar-redis
+          property: connectionString
+
+  - type: keyvalue
+    name: kisanbazar-redis
+    plan: free
+    region: singapore
+    ipAllowList: []
+
+databases:
+  - name: kisanbazar-db
+    plan: free
+    region: singapore
+    ipAllowList: []
