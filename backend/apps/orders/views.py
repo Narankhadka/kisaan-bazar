@@ -3,14 +3,16 @@ import hashlib
 import hmac
 import json
 import uuid as uuid_module
-from decimal import Decimal
+from decimal import Decimal, InvalidOperation
 
 import requests
 from django.conf import settings
+from django.db import transaction
 from rest_framework import generics, permissions, status
 from rest_framework.response import Response
 from rest_framework.views import APIView
 
+from apps.users.authentication import eligibility_error
 from .models import Order
 from .serializers import OrderSerializer, OrderStatusSerializer
 
@@ -40,7 +42,8 @@ def _esewa_signature(total_amount_str, transaction_uuid, product_code):
 
 class IsBuyer(permissions.BasePermission):
     def has_permission(self, request, view):
-        return request.user.is_authenticated and request.user.role == "BUYER"
+        user = request.user
+        return user.is_authenticated and user.role == "BUYER" and eligibility_error(user) is None
 
 
 class OrderCreateView(generics.CreateAPIView):
@@ -59,37 +62,51 @@ class MyOrderListView(generics.ListAPIView):
 
     def get_queryset(self):
         user = self.request.user
+        orders = Order.objects.filter(is_active=True).select_related(
+            "buyer", "listing__crop", "listing__farmer",
+        )
         if user.role == "BUYER":
-            return Order.objects.filter(buyer=user, is_active=True)
-        # Farmer sees orders on their listings
-        return Order.objects.filter(listing__farmer=user, is_active=True)
+            return orders.filter(buyer=user)
+        if user.role == "FARMER":
+            return orders.filter(listing__farmer=user)
+        return orders.none()
 
 
 class IsFarmer(permissions.BasePermission):
     def has_permission(self, request, view):
-        return request.user.is_authenticated and request.user.role == "FARMER"
+        return request.user.is_authenticated and request.user.is_active and request.user.role == "FARMER"
 
 
 class OrderStatusUpdateView(generics.UpdateAPIView):
-    """PATCH /api/orders/<id>/status/ — farmer accepts/rejects"""
+    """PATCH /api/orders/<id>/status/ — owner accepts, rejects or completes."""
     serializer_class = OrderStatusSerializer
     permission_classes = (IsFarmer,)
     http_method_names = ["patch"]
 
+    @transaction.atomic
+    def update(self, request, *args, **kwargs):
+        return super().update(request, *args, **kwargs)
+
     def get_queryset(self):
-        return Order.objects.filter(listing__farmer=self.request.user, is_active=True)
+        # PostgreSQL locks both the order and its joined listing, including
+        # when different orders compete for the last stock on one listing.
+        return Order.objects.select_related("listing").select_for_update().filter(
+            listing__farmer=self.request.user, is_active=True,
+        )
 
 
 class BuyerCancelOrderView(APIView):
     """DELETE /api/orders/<id>/ — buyer cancels a PENDING order (soft delete)"""
     permission_classes = (IsBuyer,)
 
+    @transaction.atomic
     def delete(self, request, pk):
         order = generics.get_object_or_404(
-            Order, pk=pk, buyer=request.user, status=Order.Status.PENDING, is_active=True
+            Order.objects.select_for_update(), pk=pk, buyer=request.user,
+            status=Order.Status.PENDING, is_active=True,
         )
         order.is_active = False
-        order.save()
+        order.save(update_fields=["is_active", "updated_at"])
         return Response(status=status.HTTP_204_NO_CONTENT)
 
 
@@ -97,9 +114,10 @@ class InitiatePaymentView(APIView):
     """POST /api/orders/<id>/initiate-payment/ — returns eSewa form fields"""
     permission_classes = (IsBuyer,)
 
+    @transaction.atomic
     def post(self, request, pk):
         order = generics.get_object_or_404(
-            Order, pk=pk, buyer=request.user, is_active=True
+            Order.objects.select_for_update(), pk=pk, buyer=request.user, is_active=True
         )
         if order.status != Order.Status.ACCEPTED:
             return Response(
@@ -112,11 +130,12 @@ class InitiatePaymentView(APIView):
                 status=status.HTTP_400_BAD_REQUEST,
             )
 
-        raw_amount = (
-            Decimal(str(order.quantity_kg)) * Decimal(str(order.listing.asking_price))
-        )
-        # Explicit 2-decimal string — eSewa requires "150.00" not "150" or "150.0"
-        total_amount_str = f"{raw_amount:.2f}"
+        if order.total_amount is None or order.total_amount <= 0:
+            return Response(
+                {"detail": "Order amount is unknown. Payment cannot be initiated."},
+                status=status.HTTP_400_BAD_REQUEST,
+            )
+        total_amount_str = f"{order.total_amount:.2f}"
 
         transaction_uuid = str(uuid_module.uuid4())
         product_code     = settings.ESEWA_MERCHANT_ID
@@ -177,6 +196,20 @@ class VerifyPaymentView(APIView):
         total_amount     = payload.get("total_amount", "")
         product_code     = payload.get("product_code", settings.ESEWA_MERCHANT_ID)
 
+        # Only a transaction issued for this buyer may update an order.
+        if not transaction_uuid:
+            return Response({"detail": "Missing transaction ID."}, status=status.HTTP_400_BAD_REQUEST)
+        orders = Order.objects.filter(
+            esewa_transaction_id=transaction_uuid, buyer=request.user, is_active=True,
+        )
+        order = generics.get_object_or_404(orders)
+        try:
+            amount = Decimal(str(total_amount).replace(",", ""))
+        except InvalidOperation:
+            return Response({"detail": "Invalid payment amount."}, status=status.HTTP_400_BAD_REQUEST)
+        if not amount.is_finite() or amount != order.total_amount:
+            return Response({"detail": "Amount does not match the order."}, status=status.HTTP_400_BAD_REQUEST)
+
         # Confirm with eSewa status API
         try:
             esewa_resp = requests.get(
@@ -194,7 +227,7 @@ class VerifyPaymentView(APIView):
 
         if esewa_data.get("status") != "COMPLETE":
             # Mark as failed if we have an order for this UUID
-            Order.objects.filter(esewa_transaction_id=transaction_uuid).update(
+            orders.exclude(payment_status=Order.PaymentStatus.PAID).update(
                 payment_status=Order.PaymentStatus.FAILED
             )
             return Response(
@@ -204,21 +237,20 @@ class VerifyPaymentView(APIView):
 
         # Payment confirmed — update order
         ref_id = esewa_data.get("ref_id") or payload.get("transaction_code", "")
-        try:
-            order = Order.objects.get(esewa_transaction_id=transaction_uuid, buyer=request.user)
-        except Order.DoesNotExist:
+        # Recheck the transaction ID after the network call without holding
+        # a database lock while waiting for the provider.
+        updated = orders.filter(pk=order.pk).update(
+            payment_status=Order.PaymentStatus.PAID, esewa_ref_id=ref_id,
+            amount_paid=order.total_amount,
+        )
+        if not updated:
             return Response({"detail": "Order not found for this transaction."}, status=status.HTTP_404_NOT_FOUND)
-
-        order.payment_status  = Order.PaymentStatus.PAID
-        order.esewa_ref_id    = ref_id
-        order.amount_paid     = Decimal(str(total_amount).replace(",", ""))
-        order.save(update_fields=["payment_status", "esewa_ref_id", "amount_paid"])
 
         return Response({
             "status":           "PAID",
             "order_id":         order.id,
             "ref_id":           ref_id,
-            "amount_paid":      str(order.amount_paid),
+            "amount_paid":      str(order.total_amount),
             "crop_name":        order.listing.crop.name_nepali,
             "farmer_name":      order.listing.farmer.display_name,
         })

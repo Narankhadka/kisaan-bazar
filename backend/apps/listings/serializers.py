@@ -19,6 +19,7 @@ def validate_positive(value, field_name):
 
 
 class ListingSerializer(serializers.ModelSerializer):
+    inventory_version = serializers.IntegerField(min_value=0, required=False)
     crop = CropSerializer(read_only=True)
     crop_id = serializers.PrimaryKeyRelatedField(
         source="crop",
@@ -32,10 +33,34 @@ class ListingSerializer(serializers.ModelSerializer):
         model = Listing
         fields = (
             "id", "farmer_name", "crop", "crop_id",
-            "quantity_kg", "asking_price", "description",
+            "quantity_kg", "inventory_version", "asking_price", "description",
             "district", "is_available", "photo", "created_at", "is_saved"
         )
         read_only_fields = ("id", "farmer_name", "created_at", "is_saved")
+
+    def validate(self, attrs):
+        version = attrs.pop("inventory_version", None)
+        listing = self.instance
+        if listing is None:
+            return attrs
+
+        # An old full-form PUT may contain the pre-sale quantity. Permit
+        # unversioned edits only when they cannot undo a prior stock change.
+        quantity = attrs.get("quantity_kg", listing.quantity_kg)
+        changed = quantity != listing.quantity_kg
+        if (version is not None and version != listing.inventory_version) or (
+            changed and version is None and listing.inventory_version != 0
+        ):
+            raise serializers.ValidationError({
+                "inventory_version": "Stock changed. Reload the listing and retry with its current inventory_version.",
+            })
+        if quantity <= 0 and attrs.get("is_available", listing.is_available):
+            raise serializers.ValidationError({"is_available": "Restock before making this listing available."})
+        if "crop" in attrs and attrs["crop"].pk != listing.crop_id and listing.orders.exists():
+            raise serializers.ValidationError({"crop_id": "Cannot change the crop on an ordered listing."})
+        if changed:
+            attrs["inventory_version"] = listing.inventory_version + 1
+        return attrs
 
     def get_is_saved(self, obj):
         request = self.context.get("request")
